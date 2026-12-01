@@ -1,0 +1,74 @@
+"""SQLite storage: one file next to the blobs directory."""
+
+import re
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+DB_NAME = "archicord.db"
+SCHEMA_VERSION = 1
+
+# each entry upgrades from version i to i+1; entry 0 creates the schema
+MIGRATIONS: list[str] = [
+    (Path(__file__).with_name("schema.sql")).read_text(),
+]
+
+
+def now() -> str:
+    return iso(datetime.now(timezone.utc))
+
+
+def iso(dt: datetime | None) -> str | None:
+    """Utc iso-8601 with milliseconds and a Z, so text order is time order."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}Z"
+
+
+def _regexp(pattern: str, value: str | None) -> bool:
+    """sqlite calls `x REGEXP y` as regexp(y, x); case-insensitive like discord search."""
+    if value is None:
+        return False
+    return re.search(pattern, value, re.IGNORECASE) is not None
+
+
+def connect(data_dir: str | Path, readonly: bool = False) -> sqlite3.Connection:
+    path = Path(data_dir) / DB_NAME
+    if readonly:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False)
+    else:
+        Path(data_dir).mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(path, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("pragma foreign_keys = on")
+    conn.execute("pragma busy_timeout = 10000")
+    if not readonly:
+        conn.execute("pragma journal_mode = wal")
+        conn.execute("pragma synchronous = normal")
+    conn.create_function("regexp", 2, _regexp, deterministic=True)
+    if not readonly:
+        migrate(conn)
+    return conn
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    version = conn.execute("pragma user_version").fetchone()[0]
+    if version > SCHEMA_VERSION:
+        raise RuntimeError(f"database is schema version {version}, this archicord knows up to {SCHEMA_VERSION}")
+    for target in range(version, SCHEMA_VERSION):
+        with conn:
+            conn.executescript(MIGRATIONS[target])
+            conn.execute(f"pragma user_version = {target + 1}")
+
+
+def get_setting(conn: sqlite3.Connection, key: str, default: str | None = None) -> str | None:
+    row = conn.execute("select value from settings where key = ?", (key,)).fetchone()
+    return row[0] if row else default
+
+
+def set_setting(conn: sqlite3.Connection, key: str, value: str) -> None:
+    with conn:
+        conn.execute("insert into settings (key, value) values (?, ?) "
+                     "on conflict (key) do update set value = excluded.value", (key, value))
