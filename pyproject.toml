@@ -5,7 +5,15 @@ description = "self-hosted discord archive in one small container"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"
-dependencies = ["aiohttp>=3.9"]
+dependencies = [
+    "aiohttp>=3.9",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "discord.py-self>=2.1",  # user accounts only, imported lazily
+]
+
+[project.scripts]
+archicord = "archicord.__main__:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]

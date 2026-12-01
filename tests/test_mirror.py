@@ -1,0 +1,132 @@
+import asyncio
+import json
+
+import pytest
+
+from archicord import db
+from archicord.mirror import Bridge
+
+SRC, DEST, HOOK = 111, 222, 999
+
+
+def msg(i, content=None, **kw):
+    return {"id": str(1000 + i), "channel_id": str(SRC), "content": content or f"m{i}",
+            "author": {"id": "5", "username": "mira", "global_name": "Mira", "avatar": None},
+            "attachments": [], **kw}
+
+
+class Reader:
+    kind = "user"
+
+    def __init__(self, msgs):
+        self.msgs = msgs
+
+    async def messages(self, channel_id, before=None, after=None, limit=100):
+        ms = sorted(self.msgs, key=lambda m: int(m["id"]))
+        if after:
+            ms = [m for m in ms if int(m["id"]) > after][:limit]
+        else:
+            ms = ms[-limit:]
+        return list(reversed(ms))
+
+
+class Resp:
+    def __init__(self, status=200, body=None):
+        self.status, self.body = status, body or {}
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+    async def json(self):
+        return self.body
+
+    async def text(self):
+        return json.dumps(self.body)
+
+    async def read(self):
+        return b"file"
+
+
+class Session:
+    def __init__(self):
+        self.posts, self.patches, self.deletes = [], [], []
+        self.status = 200
+
+    def post(self, url, data=None):
+        payload = next(f[2] for f in data._fields if f[0]["name"] == "payload_json")
+        self.posts.append(json.loads(payload))
+        return Resp(self.status, {"id": str(5000 + len(self.posts))})
+
+    def patch(self, url, json=None):
+        self.patches.append((url, json))
+        return Resp()
+
+    def delete(self, url):
+        self.deletes.append(url)
+        return Resp(204)
+
+    def get(self, url):
+        return Resp()
+
+
+@pytest.fixture
+def env(tmp_path):
+    conn = db.connect(tmp_path)
+    with conn:
+        conn.execute("insert into mirrors (source_channel_id, dest_channel_id, webhook_id, webhook_token, created_at, "
+                     "cursor_id) values (?, ?, ?, 'tok', 'now', 1000)", (SRC, DEST, HOOK))
+    return conn
+
+
+def test_copies_new_messages_in_order_and_skips_own_webhook(env):
+    reader = Reader([msg(0), msg(1), msg(2, webhook_id=str(HOOK)),
+                     msg(3, referenced_message=msg(1))])
+    session = Session()
+    bridge = Bridge(env, session, bot=None, readers=lambda: [reader])
+    asyncio.run(bridge.run_once())
+    assert [p["content"] for p in session.posts] == ["m1", "> **Mira**: m1\nm3"]
+    assert session.posts[0]["username"] == "Mira"
+    assert session.posts[0]["allowed_mentions"] == {"parse": []}
+    assert env.execute("select cursor_id from mirrors").fetchone()[0] == 1003
+    asyncio.run(bridge.run_once())  # nothing new: nothing posted again
+    assert len(session.posts) == 2
+
+
+def test_edits_and_deletions_follow(env):
+    reader = Reader([msg(0), msg(1), msg(2)])
+    session = Session()
+    bridge = Bridge(env, session, bot=None, readers=lambda: [reader])
+    asyncio.run(bridge.run_once())
+    reader.msgs[1] = msg(1, "m1 edited", edited_timestamp="2026-12-01T10:00:00+00:00")
+    del reader.msgs[2]
+    asyncio.run(bridge.run_once())
+    assert session.patches[0][1] == {"content": "m1 edited"}
+    assert len(session.deletes) == 1
+    assert env.execute("select count(*) from mirror_map").fetchone()[0] == 1
+
+
+def test_deleted_webhook_drops_mirror(env):
+    reader = Reader([msg(0), msg(1)])
+    session = Session()
+    session.status = 404
+    bridge = Bridge(env, session, bot=None, readers=lambda: [reader])
+    asyncio.run(bridge.run_once())
+    assert env.execute("select count(*) from mirrors").fetchone()[0] == 0
+
+
+def test_mirror_command_needs_permission(env):
+    sent = []
+
+    class Bot:
+        async def request(self, method, path, route=None, json=None, **kw):
+            sent.append(json)
+
+    bridge = Bridge(env, Session(), Bot(), readers=lambda: [])
+    asyncio.run(bridge.on_interaction({"id": "1", "token": "t", "guild_id": "9", "data": {
+        "name": "mirror", "options": [{"name": "source", "value": str(SRC)}, {"name": "dest", "value": str(DEST)}]},
+        "member": {"permissions": "0", "user": {"id": "5"}}}))
+    assert "permission" in sent[0]["data"]["content"]
+    assert sent[0]["data"]["flags"] == 64

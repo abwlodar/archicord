@@ -223,6 +223,7 @@ create table mirrors (
     webhook_token     text,
     created_by        integer,
     created_at        text not null,
+    cursor_id         integer,  -- newest source message already copied
     unique (source_channel_id, dest_channel_id)
 );
 
@@ -230,5 +231,6 @@ create table mirror_map (
     mirror_id         integer not null references mirrors (id) on delete cascade,
     source_message_id integer not null,
     dest_message_id   integer not null,
+    edited_at         text,  -- source edit time last copied, to notice later edits
     primary key (mirror_id, source_message_id)
 );

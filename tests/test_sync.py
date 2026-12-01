@@ -157,6 +157,31 @@ def test_deletion_in_recheck_window(env):
     assert conn.execute("select count(*) from messages").fetchone()[0] == 150  # nothing removed
 
 
+def test_profiles_for_authors_user_accounts_only(env):
+    conn, blobs = env
+    api = FakeApi(6)
+    api.kind = "user"
+    asked = []
+
+    async def profile(uid):
+        asked.append(uid)
+        return {"user": {"id": str(uid), "bio": f"bio of {uid}"}, "premium_type": 2,
+                "premium_since": "2021-06-10T00:00:00+00:00"}
+    api.profile = profile
+    s = Syncer(conn, blobs, api, 1, files())
+    run(s.discover())
+    select_all(conn)
+    run(s.run_once())
+    assert run(s.sync_profiles(limit=10, delay=0)) == 3
+    row = conn.execute("select bio, premium_type, premium_since from users where id = 11").fetchone()
+    assert row["bio"] == "bio of 11" and row["premium_type"] == 2 and row["premium_since"].startswith("2021-06-10")
+    assert run(s.sync_profiles(limit=10, delay=0)) == 0  # fresh for a week
+    api.kind = "bot"
+    with conn:
+        conn.execute("update users set profile_fetched_at = null")
+    assert run(s.sync_profiles(limit=10, delay=0)) == 0  # bots cannot read profiles
+
+
 def test_threads_are_archived_as_channels(env):
     conn, blobs = env
     api = FakeApi(5)

@@ -38,7 +38,7 @@ class BotApi:
         self.session = session
         self._buckets: dict[str, float] = {}  # route -> unix time it may be used again
 
-    async def request(self, method: str, path: str, *, route: str | None = None, **params):
+    async def request(self, method: str, path: str, *, route: str | None = None, json=None, **params):
         route = route or path
         query = {k: v for k, v in params.items() if v is not None}
         for _ in range(5):
@@ -46,7 +46,7 @@ class BotApi:
             if wait > 0:
                 await asyncio.sleep(wait)
             async with self.session.request(
-                    method, API + path, params=query,
+                    method, API + path, params=query, json=json,
                     headers={"Authorization": f"Bot {self.token}",
                              "User-Agent": "DiscordBot (https://github.com/abwlodar/archicord, 0.1)"}) as resp:
                 if resp.headers.get("X-RateLimit-Remaining") == "0":

@@ -16,7 +16,9 @@ from collections.abc import AsyncIterator, Callable
 
 from . import ingest, store
 from .blobs import BlobStore, TooLarge
-from .db import now
+from datetime import datetime, timedelta, timezone
+
+from .db import iso, now
 from .rest import DiscordError, Forbidden, NotFound
 
 log = logging.getLogger(__name__)
@@ -295,6 +297,42 @@ class Syncer:
             if len(page) < 1000:
                 break
         return count
+
+    # ------------------------------------------------------------ profiles
+
+    async def sync_profiles(self, limit: int = 20, delay: float = 3.0, max_age_days: int = 7) -> int:
+        """Bio and nitro (and since when) of people this user account shares a
+        selected server or a dm with. Slow on purpose: profile lookups are the
+        kind of request that gets accounts flagged. Bots cannot read profiles."""
+        if self.api.kind != "user":
+            return 0
+        me = self.conn.execute("select user_id from accounts where id = ?", (self.account_id,)).fetchone()
+        cutoff = datetime.now(timezone.utc) - timedelta(days=max_age_days)
+        rows = self.conn.execute(
+            """select u.id from users u
+               where u.bot = 0 and u.id is not ? and (u.profile_fetched_at is null or u.profile_fetched_at < ?)
+                 and (exists (select 1 from members m join account_guilds g on g.guild_id = m.guild_id
+                              where m.user_id = u.id and g.account_id = ? and (g.members = 1 or g.messages = 1))
+                      or exists (select 1 from messages m join channels c on c.id = m.channel_id
+                                 join account_guilds g on g.guild_id = c.guild_id
+                                 where m.author_id = u.id and g.account_id = ? and g.messages = 1)
+                      or exists (select 1 from channels c join account_guilds g on g.guild_id = c.guild_id
+                                 where g.account_id = ? and g.is_dm = 1
+                                   and c.recipients like '%"' || u.id || '"%'))
+               order by u.profile_fetched_at nulls first limit ?""",
+            (me[0] if me else None, iso(cutoff), self.account_id, self.account_id, self.account_id, limit)).fetchall()
+        done = 0
+        for (uid,) in rows:
+            try:
+                profile = await self.api.profile(uid)
+                with self.conn:
+                    ingest.save_profile(self.conn, uid, profile or {})
+            except (Forbidden, NotFound):
+                with self.conn:  # no shared server any more: do not ask again for a while
+                    self.conn.execute("update users set profile_fetched_at = ? where id = ?", (now(), uid))
+            done += 1
+            await asyncio.sleep(delay)
+        return done
 
     # ------------------------------------------------------------ files
 
