@@ -15,6 +15,8 @@
 self-hosted discord archive in one small container.
 
 - messages, threads, forum posts, attachments, members, roles and dms in one sqlite file
+- what a message carries besides text too: embeds and link previews, forwarded messages,
+  stickers, polls with their votes, custom emoji, who ran a bot's command, forum tags
 - attachment deduplication: every file stored once, by content hash. the same image posted
   1000 times is one file
 - no paths in the database: the data directory, or a server's zip snapshot, works wherever you

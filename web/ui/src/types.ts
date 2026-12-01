@@ -62,6 +62,8 @@ export interface MessageAttachment {
   isImage: boolean;
   isVideo: boolean;
   isAudio: boolean;
+  description?: string | null;
+  durationSecs?: number | null;
 }
 
 export interface MessageEmbed {
@@ -76,7 +78,16 @@ export interface MessageEmbed {
   footerText: string | null;
   imageUrl: string | null;
   thumbUrl: string | null;
+  videoUrl?: string | null;
   fields: { name: string; value: string; inline?: boolean }[];
+}
+
+export interface MessagePoll {
+  question: string;
+  answers: { text: string; emoji: string | null; count: number }[];
+  total: number;
+  expiry: string | null;
+  finalized: boolean;
 }
 
 export interface MessageVersion {
@@ -107,6 +118,12 @@ export interface MessageItem {
   attachments: MessageAttachment[];
   embeds: MessageEmbed[];
   reactions: { emote: string; count: number }[];
+  stickers: { id: string; name: string; url: string | null }[];
+  poll: MessagePoll | null;
+  forwarded: { content: string; timestamp: string | null; embeds: MessageEmbed[] } | null;
+  interaction: { name: string | null; userId: string; userName: string } | null;
+  /** custom emoji id -> stored image */
+  emojis: Record<string, string>;
 }
 
 export interface MessagesResponse {

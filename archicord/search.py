@@ -74,9 +74,8 @@ def hydrate_messages(
         for r in rows:
             msg_guild[r["id"]] = c_guild.get(r["channel_id"], 0)
 
-    atts = conn.execute(
-        f"""select id, message_id, filename, content_type, size, width, height, sha256, status
-            from attachments where message_id in ({m_marks}) order by id""",
+    atts = conn.execute(  # * : alt text and duration exist from schema 2 on
+        f"""select * from attachments where message_id in ({m_marks}) order by id""",
         msg_ids,
     ).fetchall()
     reacts = conn.execute(
@@ -144,6 +143,8 @@ def hydrate_messages(
                 "isImage": ct.lower().startswith("image/"),
                 "isVideo": ct.lower().startswith("video/"),
                 "isAudio": ct.lower().startswith("audio/"),
+                "description": a["description"] if "description" in a.keys() else None,
+                "durationSecs": a["duration_secs"] if "duration_secs" in a.keys() else None,
             }
         )
 
@@ -177,6 +178,7 @@ def hydrate_messages(
                 "content": (rf["content"] or "")[:140],
             }
 
+    extras = _extras(conn, msg_ids)
     out: list[dict[str, Any]] = []
     for r in rows:
         gid = msg_guild[r["id"]]
@@ -206,10 +208,94 @@ def hydrate_messages(
                 "isPinned": bool(r["pinned"]),
                 "replyTo": ref_map.get(r["reply_to"]) if r["reply_to"] is not None else None,
                 "attachments": att_by_msg.get(r["id"], []),
-                "embeds": [],
                 "reactions": react_by_msg.get(r["id"], []),
+                "embeds": [],
+                "stickers": [],
+                "poll": None,
+                "forwarded": None,
+                "interaction": None,
+                "emojis": {},
+                **extras.get(r["id"], {}),
             }
         )
+    return out
+
+
+def _embed(e: dict, i: int, files: dict[str, str]) -> dict[str, Any]:
+    """Discord's embed json -> the ui's shape; pictures from the archive when stored."""
+    def media(key: str) -> str | None:
+        o = e.get(key) or {}
+        url = o.get("proxy_url") or o.get("url")
+        return files.get(url) or url
+    return {
+        "id": i,
+        "type": e.get("type"),
+        "title": e.get("title"),
+        "description": e.get("description"),
+        "url": e.get("url"),
+        "timestamp": e.get("timestamp"),
+        "color": role_hex(e.get("color")),
+        "authorName": (e.get("author") or {}).get("name") or (e.get("provider") or {}).get("name"),
+        "footerText": (e.get("footer") or {}).get("text"),
+        "imageUrl": media("image") or media("thumbnail"),
+        "thumbUrl": media("thumbnail"),
+        "videoUrl": media("video") if e.get("type") == "gifv" else None,
+        "fields": [{"name": f.get("name") or "", "value": f.get("value") or "", "inline": bool(f.get("inline"))}
+                   for f in e.get("fields") or []],
+    }
+
+
+_EMOJI_FILE_RE = re.compile(r"/emojis/(\d+)\.")
+
+
+def _extras(conn: sqlite3.Connection, msg_ids: list[int]) -> dict[int, dict[str, Any]]:
+    """Embeds, stickers, polls, forwards and bot commands. They exist from schema 2 on: an older
+    archive opened read-only simply has none."""
+    from .ingest import sticker_url
+
+    marks = _placeholders(len(msg_ids))
+    try:
+        rows = conn.execute(f"select id, embeds, stickers, poll, forwarded, interaction from messages "
+                            f"where id in ({marks})", msg_ids).fetchall()
+        stored = conn.execute(f"select message_id, url, sha256 from message_media "
+                              f"where message_id in ({marks}) and sha256 is not null", msg_ids).fetchall()
+    except sqlite3.OperationalError:
+        return {}
+    files: dict[int, dict[str, str]] = {}
+    for f in stored:
+        files.setdefault(f["message_id"], {})[f["url"]] = blob_url(f["sha256"])
+    who = {json.loads(r["interaction"])["user_id"] for r in rows if r["interaction"]}
+    names = {str(u["id"]): u["global_name"] or u["username"] for u in conn.execute(
+        f"select id, username, global_name from users where id in ({_placeholders(len(who))})",
+        [int(w) for w in who]).fetchall()} if who else {}
+
+    out: dict[int, dict[str, Any]] = {}
+    for r in rows:
+        f = files.get(r["id"], {})
+        item: dict[str, Any] = {
+            "embeds": [_embed(e, i, f) for i, e in enumerate(json.loads(r["embeds"] or "[]"))],
+            "stickers": [{"id": s["id"], "name": s.get("name") or "sticker", "url": f.get(sticker_url(s) or "")}
+                         for s in json.loads(r["stickers"] or "[]")],
+            "emojis": {m.group(1): blob for url, blob in f.items() if (m := _EMOJI_FILE_RE.search(url))},
+        }
+        if r["poll"]:
+            p = json.loads(r["poll"])
+            counts = {c["id"]: c.get("count") or 0 for c in (p.get("results") or {}).get("answer_counts") or []}
+            answers = [{"text": (a.get("poll_media") or {}).get("text") or "",
+                        "emoji": ((a.get("poll_media") or {}).get("emoji") or {}).get("name"),
+                        "count": counts.get(a.get("answer_id"), 0)} for a in p.get("answers") or []]
+            item["poll"] = {"question": (p.get("question") or {}).get("text") or "", "answers": answers,
+                            "total": sum(a["count"] for a in answers), "expiry": p.get("expiry"),
+                            "finalized": bool((p.get("results") or {}).get("is_finalized"))}
+        if r["forwarded"]:
+            fw = json.loads(r["forwarded"])
+            item["forwarded"] = {"content": fw.get("content") or "", "timestamp": fw.get("timestamp"),
+                                 "embeds": [_embed(e, i, f) for i, e in enumerate(fw.get("embeds") or [])]}
+        if r["interaction"]:
+            it = json.loads(r["interaction"])
+            item["interaction"] = {"name": it.get("name"), "userId": it["user_id"],
+                                   "userName": names.get(it["user_id"], "someone")}
+        out[r["id"]] = item
     return out
 
 
@@ -376,8 +462,13 @@ def run(
             if hv == "link":
                 parts.append("(lower(m.content) like '%http://%' or lower(m.content) like '%https://%')")
             elif hv == "embed":
-                # Embeds are not stored in schema v1 yet.
-                parts.append("0")
+                parts.append("m.embeds is not null")
+            elif hv == "sticker":
+                parts.append("m.stickers is not null")
+            elif hv == "poll":
+                parts.append("m.poll is not null")
+            elif hv == "forward":
+                parts.append("m.forwarded is not null")
             elif hv == "file":
                 parts.append("exists (select 1 from attachments a where a.message_id = m.id)")
             elif hv == "image":
