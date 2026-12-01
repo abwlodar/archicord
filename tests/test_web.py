@@ -460,3 +460,25 @@ def test_odd_ids_are_rejected_not_500(tmp_path):
         assert client.patch("/api/admin/settings", json={"admin_user_ids": "²"}).status_code == 400
         assert client.patch("/api/admin/settings", json={"max_file_size": int(huge)}).status_code == 400
         assert client.get("/favicon.ico").status_code == 404
+
+
+def test_slow_search_does_not_hold_up_other_requests(tmp_path, monkeypatch):
+    from archicord import search
+    db.connect(tmp_path).close()
+    release = threading.Event()
+
+    def slow_run(conn, *a, **kw):
+        conn.execute("select count(*) from messages").fetchone()
+        release.wait(10)  # a search over millions of messages
+        return {"total": 0, "hasMore": False, "page": 0, "channelNames": {}, "messages": [], "error": None}
+
+    monkeypatch.setattr(search, "run", slow_run)
+    with TestClient(create_app(tmp_path)) as client:
+        t = threading.Thread(target=client.get, args=("/api/search?q=x",))
+        t.start()
+        time.sleep(0.3)
+        start = time.monotonic()
+        assert client.get("/api/bootstrap").status_code == 200
+        assert time.monotonic() - start < 2
+        release.set()
+        t.join()

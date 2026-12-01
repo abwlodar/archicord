@@ -183,23 +183,60 @@ class ExportGuildBody(BaseModel):
     guild_id: str | None = None
 
 
+class _PerThreadConnection:
+    """Stands in for a sqlite3 connection, but every worker thread gets its own.
+
+    With one shared connection every request had to wait for the one before it, so a single
+    slow search over millions of messages froze the whole ui. Sqlite (wal) reads in parallel
+    and serializes writes by itself, as it already does between the web and the sync runner.
+    """
+
+    def __init__(self, data_path: Path, readonly: bool):
+        self._data_path, self._readonly = data_path, readonly
+        self._local = threading.local()
+        self._opened: list[sqlite3.Connection] = []
+        self._opened_lock = threading.Lock()
+
+    def _get(self) -> sqlite3.Connection:
+        c = getattr(self._local, "conn", None)
+        if c is None:
+            c = self._local.conn = db.connect(self._data_path, readonly=self._readonly)
+            with self._opened_lock:
+                self._opened.append(c)
+        return c
+
+    def __getattr__(self, name: str):
+        return getattr(self._get(), name)
+
+    def __enter__(self) -> sqlite3.Connection:
+        return self._get().__enter__()
+
+    def __exit__(self, *exc) -> bool | None:
+        return self._get().__exit__(*exc)
+
+    def close_all(self) -> None:
+        with self._opened_lock:
+            for c in self._opened:
+                c.close()
+            self._opened.clear()
+            self._local = threading.local()
+
+
 def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
     """Build the FastAPI app backed by SQLite + BlobStore in data_dir."""
     data_path = Path(data_dir)
-    conn = db.connect(data_path, readonly=readonly)
+    conn = _PerThreadConnection(data_path, readonly)
+    conn.execute("select 1")  # open (and migrate) now: a broken archive fails at start, not on a request
     blobs = BlobStore(data_path)
     exports_dir = data_path / "exports"
     ui_dir = _resolve_ui_dir()
-    # Serialize access to the shared sqlite3 connection across worker threads.
-    lock = threading.RLock()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         try:
             yield
         finally:
-            with lock:
-                conn.close()
+            conn.close_all()
 
     app = FastAPI(title="archicord", lifespan=lifespan)
     app.state.conn = conn
@@ -219,8 +256,7 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
         path = blobs.path(sha256)
         if not path.is_file():
             raise HTTPException(404, "Blob not found")
-        with lock:
-            row = conn.execute("select content_type from blobs where sha256 = ?", (sha256,)).fetchone()
+        row = conn.execute("select content_type from blobs where sha256 = ?", (sha256,)).fetchone()
         mime = ((row["content_type"] if row else None) or "").split(";", 1)[0].strip().lower() or _sniff_image(path)
         # same origin as the admin api: anything that could run script (html, svg) is only
         # ever downloaded, never shown
@@ -244,11 +280,10 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
 
     @app.get("/api/bootstrap")
     def bootstrap():
-        with lock:
-            guilds = conn.execute(
-                "select id, name, icon_sha256, is_dm, synced_at from guilds order by lower(name)"
-            ).fetchall()
-            syncing = conn.execute("select exists (select 1 from accounts where state = 'syncing')").fetchone()[0]
+        guilds = conn.execute(
+            "select id, name, icon_sha256, is_dm, synced_at from guilds order by lower(name)"
+        ).fetchall()
+        syncing = conn.execute("select exists (select 1 from accounts where state = 'syncing')").fetchone()[0]
 
         server_guilds = []
         dm_guilds = []
@@ -274,22 +309,21 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
 
     @app.get("/api/home")
     def home():
-        with lock:
-            stats = conn.execute(
-                """select
-                     (select count(*) from guilds where is_dm = 0) as guild_count,
-                     (select count(*) from channels) as channel_count,
-                     (select count(*) from messages) as message_count,
-                     (select count(*) from users) as user_count"""
-            ).fetchone()
-            rows = conn.execute(
-                """select g.id, g.name, g.icon_sha256, g.is_dm, g.synced_at,
-                          (select count(*) from channels c where c.guild_id = g.id) as channel_count,
-                          (select count(*) from messages m join channels c on c.id = m.channel_id
-                           where c.guild_id = g.id) as message_count
-                   from guilds g
-                   order by g.is_dm desc, lower(g.name)"""
-            ).fetchall()
+        stats = conn.execute(
+            """select
+                 (select count(*) from guilds where is_dm = 0) as guild_count,
+                 (select count(*) from channels) as channel_count,
+                 (select count(*) from messages) as message_count,
+                 (select count(*) from users) as user_count"""
+        ).fetchone()
+        rows = conn.execute(
+            """select g.id, g.name, g.icon_sha256, g.is_dm, g.synced_at,
+                      (select count(*) from channels c where c.guild_id = g.id) as channel_count,
+                      (select count(*) from messages m join channels c on c.id = m.channel_id
+                       where c.guild_id = g.id) as message_count
+               from guilds g
+               order by g.is_dm desc, lower(g.name)"""
+        ).fetchall()
 
         return {
             "stats": {
@@ -316,48 +350,47 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
     @app.get("/api/guilds/{guild_id}")
     def get_guild(guild_id: str):
         gid = _parse_id(guild_id, "guild_id")
-        with lock:
-            g = conn.execute(
-                "select id, name, icon_sha256, owner_id, created_at, is_dm, synced_at from guilds where id = ?",
-                (gid,),
-            ).fetchone()
-            if not g:
-                raise HTTPException(404, "Guild not found")
-            channels = conn.execute(
-                """select c.id, c.parent_id, c.name, c.type, c.topic, c.position, c.nsfw, c.archived,
-                          c.recipients, c.icon_sha256,
-                          (select max(m.created_at) from messages m where m.channel_id = c.id) as last_message_at
-                   from channels c
-                   where c.guild_id = ?
-                   order by c.position, lower(c.name)""",
-                (gid,),
-            ).fetchall()
-            roles = conn.execute(
-                "select id, name, color, position from roles where guild_id = ? order by position desc, id asc",
-                (gid,),
-            ).fetchall()
-            counts = conn.execute(
-                """select
-                     (select count(*) from members where guild_id = ?) as members,
-                     (select count(*) from messages m join channels c on c.id = m.channel_id
-                      where c.guild_id = ?) as messages""",
-                (gid, gid),
-            ).fetchone()
-            chan_list = [
-                {
-                    "id": str(c["id"]),
-                    "parentId": str(c["parent_id"]) if c["parent_id"] is not None else None,
-                    "name": c["name"],
-                    "type": c["type"],
-                    "topic": c["topic"],
-                    "position": c["position"],
-                    "isNsfw": bool(c["nsfw"]),
-                    "archived": bool(c["archived"]),
-                    "iconUrl": _dm_channel_icon(conn, c) if c["type"] in (1, 3) else blob_url(c["icon_sha256"]),
-                    "lastMessageAt": c["last_message_at"],
-                }
-                for c in channels
-            ]
+        g = conn.execute(
+            "select id, name, icon_sha256, owner_id, created_at, is_dm, synced_at from guilds where id = ?",
+            (gid,),
+        ).fetchone()
+        if not g:
+            raise HTTPException(404, "Guild not found")
+        channels = conn.execute(
+            """select c.id, c.parent_id, c.name, c.type, c.topic, c.position, c.nsfw, c.archived,
+                      c.recipients, c.icon_sha256,
+                      (select max(m.created_at) from messages m where m.channel_id = c.id) as last_message_at
+               from channels c
+               where c.guild_id = ?
+               order by c.position, lower(c.name)""",
+            (gid,),
+        ).fetchall()
+        roles = conn.execute(
+            "select id, name, color, position from roles where guild_id = ? order by position desc, id asc",
+            (gid,),
+        ).fetchall()
+        counts = conn.execute(
+            """select
+                 (select count(*) from members where guild_id = ?) as members,
+                 (select count(*) from messages m join channels c on c.id = m.channel_id
+                  where c.guild_id = ?) as messages""",
+            (gid, gid),
+        ).fetchone()
+        chan_list = [
+            {
+                "id": str(c["id"]),
+                "parentId": str(c["parent_id"]) if c["parent_id"] is not None else None,
+                "name": c["name"],
+                "type": c["type"],
+                "topic": c["topic"],
+                "position": c["position"],
+                "isNsfw": bool(c["nsfw"]),
+                "archived": bool(c["archived"]),
+                "iconUrl": _dm_channel_icon(conn, c) if c["type"] in (1, 3) else blob_url(c["icon_sha256"]),
+                "lastMessageAt": c["last_message_at"],
+            }
+            for c in channels
+        ]
 
         is_dm = bool(g["is_dm"])
         if is_dm:
@@ -382,41 +415,40 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
 
     @app.get("/api/dms")
     def list_dms():
-        with lock:
-            dm_guilds = conn.execute("select id, owner_id, name from guilds where is_dm = 1 order by id").fetchall()
-            groups = []
-            for g in dm_guilds:
-                acc = conn.execute("select username from users where id = ?", (g["id"],)).fetchone()
-                chans = conn.execute(
-                    """select c.id, c.name, c.type, c.recipients, c.icon_sha256,
-                              count(m.id) as msg_count,
-                              max(m.created_at) as last_msg
-                       from channels c
-                       left join messages m on m.channel_id = c.id
-                       where c.guild_id = ?
-                       group by c.id
-                       order by case when max(m.created_at) is null then 1 else 0 end,
-                                max(m.created_at) desc, lower(c.name)""",
-                    (g["id"],),
-                ).fetchall()
-                groups.append(
-                    {
-                        "guildId": str(g["id"]),
-                        "account": "@" + (acc["username"] if acc else str(g["id"])),
-                        "conversations": [
-                            {
-                                "id": str(c["id"]),
-                                "guildId": str(g["id"]),
-                                "name": c["name"],
-                                "type": c["type"],
-                                "iconUrl": _dm_channel_icon(conn, c),
-                                "messageCount": c["msg_count"],
-                                "lastMessageAt": c["last_msg"],
-                            }
-                            for c in chans
-                        ],
-                    }
-                )
+        dm_guilds = conn.execute("select id, owner_id, name from guilds where is_dm = 1 order by id").fetchall()
+        groups = []
+        for g in dm_guilds:
+            acc = conn.execute("select username from users where id = ?", (g["id"],)).fetchone()
+            chans = conn.execute(
+                """select c.id, c.name, c.type, c.recipients, c.icon_sha256,
+                          count(m.id) as msg_count,
+                          max(m.created_at) as last_msg
+                   from channels c
+                   left join messages m on m.channel_id = c.id
+                   where c.guild_id = ?
+                   group by c.id
+                   order by case when max(m.created_at) is null then 1 else 0 end,
+                            max(m.created_at) desc, lower(c.name)""",
+                (g["id"],),
+            ).fetchall()
+            groups.append(
+                {
+                    "guildId": str(g["id"]),
+                    "account": "@" + (acc["username"] if acc else str(g["id"])),
+                    "conversations": [
+                        {
+                            "id": str(c["id"]),
+                            "guildId": str(g["id"]),
+                            "name": c["name"],
+                            "type": c["type"],
+                            "iconUrl": _dm_channel_icon(conn, c),
+                            "messageCount": c["msg_count"],
+                            "lastMessageAt": c["last_msg"],
+                        }
+                        for c in chans
+                    ],
+                }
+            )
         return {"groups": groups}
 
     @app.get("/api/channels/{channel_id}/messages")
@@ -430,90 +462,89 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
         cid = _parse_id(channel_id, "channel_id")
         cols = "id, channel_id, author_id, content, created_at, edited_at, deleted_at, pinned, reply_to"
 
-        with lock:
-            ch = conn.execute("select id, guild_id, name, type, topic from channels where id = ?", (cid,)).fetchone()
-            if not ch:
-                raise HTTPException(404, "Channel not found")
-            total = conn.execute("select count(*) from messages where channel_id = ?", (cid,)).fetchone()[0]
+        ch = conn.execute("select id, guild_id, name, type, topic from channels where id = ?", (cid,)).fetchone()
+        if not ch:
+            raise HTTPException(404, "Channel not found")
+        total = conn.execute("select count(*) from messages where channel_id = ?", (cid,)).fetchone()[0]
 
-            has_more_older = False
-            has_more_newer = False
+        has_more_older = False
+        has_more_newer = False
 
-            if around is not None:
-                mid = _parse_id(around, "around")
-                anchor = conn.execute(
-                    f"select {cols} from messages where channel_id = ? and id = ?", (cid, mid)
-                ).fetchone()
-                if not anchor:
-                    raise HTTPException(404, "Message not found")
-                half = max(10, limit // 2)
-                older = conn.execute(
-                    f"""select {cols} from messages
-                        where channel_id = ? and (created_at < ? or (created_at = ? and id < ?))
-                        order by created_at desc, id desc limit ?""",
-                    (cid, anchor["created_at"], anchor["created_at"], anchor["id"], half + 1),
-                ).fetchall()
-                has_more_older = len(older) > half
-                older = list(reversed(older[:half]))
+        if around is not None:
+            mid = _parse_id(around, "around")
+            anchor = conn.execute(
+                f"select {cols} from messages where channel_id = ? and id = ?", (cid, mid)
+            ).fetchone()
+            if not anchor:
+                raise HTTPException(404, "Message not found")
+            half = max(10, limit // 2)
+            older = conn.execute(
+                f"""select {cols} from messages
+                    where channel_id = ? and (created_at < ? or (created_at = ? and id < ?))
+                    order by created_at desc, id desc limit ?""",
+                (cid, anchor["created_at"], anchor["created_at"], anchor["id"], half + 1),
+            ).fetchall()
+            has_more_older = len(older) > half
+            older = list(reversed(older[:half]))
 
-                newer = conn.execute(
-                    f"""select {cols} from messages
-                        where channel_id = ? and (created_at > ? or (created_at = ? and id > ?))
-                        order by created_at asc, id asc limit ?""",
-                    (cid, anchor["created_at"], anchor["created_at"], anchor["id"], half + 1),
-                ).fetchall()
-                has_more_newer = len(newer) > half
-                newer = list(newer[:half])
-                rows = older + [anchor] + newer
+            newer = conn.execute(
+                f"""select {cols} from messages
+                    where channel_id = ? and (created_at > ? or (created_at = ? and id > ?))
+                    order by created_at asc, id asc limit ?""",
+                (cid, anchor["created_at"], anchor["created_at"], anchor["id"], half + 1),
+            ).fetchall()
+            has_more_newer = len(newer) > half
+            newer = list(newer[:half])
+            rows = older + [anchor] + newer
 
-            elif before is not None:
-                mid = _parse_id(before, "before")
-                anchor = conn.execute(
-                    "select created_at, id from messages where channel_id = ? and id = ?", (cid, mid)
-                ).fetchone()
-                if not anchor:
-                    rows = []
-                else:
-                    fetched = conn.execute(
-                        f"""select {cols} from messages
-                            where channel_id = ? and (created_at < ? or (created_at = ? and id < ?))
-                            order by created_at desc, id desc limit ?""",
-                        (cid, anchor["created_at"], anchor["created_at"], anchor["id"], limit + 1),
-                    ).fetchall()
-                    has_more_older = len(fetched) > limit
-                    rows = list(reversed(fetched[:limit]))
-                    has_more_newer = True
-
-            elif after is not None:
-                mid = _parse_id(after, "after")
-                anchor = conn.execute(
-                    "select created_at, id from messages where channel_id = ? and id = ?", (cid, mid)
-                ).fetchone()
-                if not anchor:
-                    rows = []
-                else:
-                    fetched = conn.execute(
-                        f"""select {cols} from messages
-                            where channel_id = ? and (created_at > ? or (created_at = ? and id > ?))
-                            order by created_at asc, id asc limit ?""",
-                        (cid, anchor["created_at"], anchor["created_at"], anchor["id"], limit + 1),
-                    ).fetchall()
-                    has_more_newer = len(fetched) > limit
-                    rows = list(fetched[:limit])
-                    has_more_older = True
-
+        elif before is not None:
+            mid = _parse_id(before, "before")
+            anchor = conn.execute(
+                "select created_at, id from messages where channel_id = ? and id = ?", (cid, mid)
+            ).fetchone()
+            if not anchor:
+                rows = []
             else:
                 fetched = conn.execute(
                     f"""select {cols} from messages
-                        where channel_id = ?
+                        where channel_id = ? and (created_at < ? or (created_at = ? and id < ?))
                         order by created_at desc, id desc limit ?""",
-                    (cid, limit + 1),
+                    (cid, anchor["created_at"], anchor["created_at"], anchor["id"], limit + 1),
                 ).fetchall()
                 has_more_older = len(fetched) > limit
                 rows = list(reversed(fetched[:limit]))
-                has_more_newer = False
+                has_more_newer = True
 
-            hydrated = hydrate_messages(conn, rows, ch["guild_id"])
+        elif after is not None:
+            mid = _parse_id(after, "after")
+            anchor = conn.execute(
+                "select created_at, id from messages where channel_id = ? and id = ?", (cid, mid)
+            ).fetchone()
+            if not anchor:
+                rows = []
+            else:
+                fetched = conn.execute(
+                    f"""select {cols} from messages
+                        where channel_id = ? and (created_at > ? or (created_at = ? and id > ?))
+                        order by created_at asc, id asc limit ?""",
+                    (cid, anchor["created_at"], anchor["created_at"], anchor["id"], limit + 1),
+                ).fetchall()
+                has_more_newer = len(fetched) > limit
+                rows = list(fetched[:limit])
+                has_more_older = True
+
+        else:
+            fetched = conn.execute(
+                f"""select {cols} from messages
+                    where channel_id = ?
+                    order by created_at desc, id desc limit ?""",
+                (cid, limit + 1),
+            ).fetchall()
+            has_more_older = len(fetched) > limit
+            rows = list(reversed(fetched[:limit]))
+            has_more_newer = False
+
+        hydrated = hydrate_messages(conn, rows, ch["guild_id"])
 
         return {
             "channel": {
@@ -540,10 +571,9 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
         page: int | None = Query(None, ge=0),
     ):
         gid = _parse_id(guild_id, "guild_id")
-        with lock:
-            if page is not None:
-                return search.run(conn, gid, q, regex, page, oldest, limit=limit)
-            return search.run(conn, gid, q, regex, 0, oldest, limit=limit, offset=offset)
+        if page is not None:
+            return search.run(conn, gid, q, regex, page, oldest, limit=limit)
+        return search.run(conn, gid, q, regex, 0, oldest, limit=limit, offset=offset)
 
     @app.get("/api/search")
     def search_all(
@@ -554,10 +584,9 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
         limit: int = Query(search.PAGE_SIZE, ge=1, le=50),
         page: int | None = Query(None, ge=0),
     ):
-        with lock:
-            if page is not None:
-                return search.run(conn, None, q, regex, page, oldest, limit=limit)
-            return search.run(conn, None, q, regex, 0, oldest, limit=limit, offset=offset)
+        if page is not None:
+            return search.run(conn, None, q, regex, page, oldest, limit=limit)
+        return search.run(conn, None, q, regex, 0, oldest, limit=limit, offset=offset)
 
     @app.get("/api/users")
     def list_users(
@@ -607,25 +636,24 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
             "age": "case when u.created_at is null then 1 else 0 end, u.created_at asc",
         }.get(sort, "lower(coalesce(u.global_name, u.username)) asc")
 
-        with lock:
-            total = conn.execute(f"select count(*) from users u where {where_sql}", params).fetchone()[0]
-            rows = conn.execute(
-                f"""select u.id, u.username, u.global_name, u.avatar_sha256, u.bot, u.bio,
-                           u.premium_type, u.premium_since, u.created_at, u.seen_at,
-                           (select count(*) from messages m where m.author_id = u.id) as msg_count
-                    from users u
-                    where {where_sql}
-                    order by {order_sql}
-                    limit ? offset ?""",
-                [*params, limit, offset],
-            ).fetchall()
+        total = conn.execute(f"select count(*) from users u where {where_sql}", params).fetchone()[0]
+        rows = conn.execute(
+            f"""select u.id, u.username, u.global_name, u.avatar_sha256, u.bot, u.bio,
+                       u.premium_type, u.premium_since, u.created_at, u.seen_at,
+                       (select count(*) from messages m where m.author_id = u.id) as msg_count
+                from users u
+                where {where_sql}
+                order by {order_sql}
+                limit ? offset ?""",
+            [*params, limit, offset],
+        ).fetchall()
 
-            server_opts: list[dict[str, str]] = []
-            if offset == 0:
-                srows = conn.execute(
-                    "select id, name from guilds where is_dm = 0 order by lower(name)"
-                ).fetchall()
-                server_opts = [{"id": str(r["id"]), "name": r["name"]} for r in srows]
+        server_opts: list[dict[str, str]] = []
+        if offset == 0:
+            srows = conn.execute(
+                "select id, name from guilds where is_dm = 0 order by lower(name)"
+            ).fetchall()
+            server_opts = [{"id": str(r["id"]), "name": r["name"]} for r in srows]
 
         return {
             "total": total,
@@ -680,27 +708,26 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
             "messages": "msg_count desc, lower(coalesce(gm.nick, u.global_name, u.username, '')) asc",
         }.get(sort, "case when gm.joined_at is null then 1 else 0 end, gm.joined_at desc")
 
-        with lock:
-            total = conn.execute(
-                f"select count(*) from members gm left join users u on u.id = gm.user_id where {where_sql}",
-                params,
-            ).fetchone()[0]
-            rows = conn.execute(
-                f"""select gm.user_id, gm.nick, gm.joined_at, gm.roles,
-                           u.username, u.global_name, u.avatar_sha256, u.bot,
-                           (select count(*) from messages m join channels c on c.id = m.channel_id
-                            where c.guild_id = ? and m.author_id = gm.user_id) as msg_count
-                    from members gm
-                    left join users u on u.id = gm.user_id
-                    where {where_sql}
-                    order by {order_sql}
-                    limit ? offset ?""",
-                [gid, *params, limit, offset],
-            ).fetchall()
-            roles_rows = conn.execute(
-                "select id, name, color, position from roles where guild_id = ? order by position desc, id asc",
-                (gid,),
-            ).fetchall()
+        total = conn.execute(
+            f"select count(*) from members gm left join users u on u.id = gm.user_id where {where_sql}",
+            params,
+        ).fetchone()[0]
+        rows = conn.execute(
+            f"""select gm.user_id, gm.nick, gm.joined_at, gm.roles,
+                       u.username, u.global_name, u.avatar_sha256, u.bot,
+                       (select count(*) from messages m join channels c on c.id = m.channel_id
+                        where c.guild_id = ? and m.author_id = gm.user_id) as msg_count
+                from members gm
+                left join users u on u.id = gm.user_id
+                where {where_sql}
+                order by {order_sql}
+                limit ? offset ?""",
+            [gid, *params, limit, offset],
+        ).fetchall()
+        roles_rows = conn.execute(
+            "select id, name, color, position from roles where guild_id = ? order by position desc, id asc",
+            (gid,),
+        ).fetchall()
 
         role_map = {
             str(r["id"]): {"id": str(r["id"]), "name": r["name"], "color": role_hex(r["color"])}
@@ -738,82 +765,81 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
         uid = _parse_id(user_id, "user_id")
         gid = _parse_id(guildId, "guildId") if guildId else None
 
-        with lock:
-            u = conn.execute(
-                """select id, username, global_name, avatar_sha256, bot, created_at, bio,
-                          premium_type, premium_since
-                   from users where id = ?""",
-                (uid,),
+        u = conn.execute(
+            """select id, username, global_name, avatar_sha256, bot, created_at, bio,
+                      premium_type, premium_since
+               from users where id = ?""",
+            (uid,),
+        ).fetchone()
+        if not u:
+            raise HTTPException(404, "User not found")
+
+        member = None
+        roles_out: list[dict[str, str]] = []
+        nicknames: list[dict[str, Any]] = []
+        banner_color = "#5865f2"
+
+        if gid is not None:
+            member = conn.execute(
+                "select nick, roles from members where user_id = ? and guild_id = ?", (uid, gid)
             ).fetchone()
-            if not u:
-                raise HTTPException(404, "User not found")
-
-            member = None
-            roles_out: list[dict[str, str]] = []
-            nicknames: list[dict[str, Any]] = []
-            banner_color = "#5865f2"
-
-            if gid is not None:
-                member = conn.execute(
-                    "select nick, roles from members where user_id = ? and guild_id = ?", (uid, gid)
-                ).fetchone()
-                try:
-                    rids = {str(x) for x in json.loads(member["roles"] or "[]")} if member else set()
-                except Exception:
-                    rids = set()
-                if rids:
-                    for r in conn.execute(
-                        "select id, name, color, position from roles where guild_id = ? order by position desc, id asc",
-                        (gid,),
-                    ).fetchall():
-                        if str(r["id"]) in rids:
-                            c = role_hex(r["color"])
-                            if c and banner_color == "#5865f2":
-                                banner_color = c
-                            roles_out.append({"id": str(r["id"]), "name": r["name"], "color": c or "#80848e"})
-                nrows = conn.execute(
-                    "select nick, first_seen_at from nick_history where guild_id = ? and user_id = ? order by first_seen_at desc",
-                    (gid, uid),
-                ).fetchall()
-                nicknames = [{"nickname": n["nick"], "firstSeenAt": n["first_seen_at"]} for n in nrows]
-                msg_count = conn.execute(
-                    """select count(*) from messages m join channels c on c.id = m.channel_id
-                       where m.author_id = ? and c.guild_id = ?""",
-                    (uid, gid),
-                ).fetchone()[0]
-            else:
-                msg_count = conn.execute("select count(*) from messages where author_id = ?", (uid,)).fetchone()[0]
-
-            avatars = conn.execute(
-                "select avatar_sha256, first_seen_at from avatar_history where user_id = ? order by first_seen_at desc",
-                (uid,),
-            ).fetchall()
-
-            gm_rows = conn.execute("select guild_id, nick from members where user_id = ?", (uid,)).fetchall()
-            msg_gids = conn.execute(
-                "select distinct c.guild_id from messages m join channels c on c.id = m.channel_id where m.author_id = ?",
-                (uid,),
-            ).fetchall()
-            all_gids = sorted({r["guild_id"] for r in gm_rows} | {r["guild_id"] for r in msg_gids})
-            gm_nicks = {r["guild_id"]: r["nick"] for r in gm_rows if r["nick"]}
-
-            servers = []
-            if all_gids:
-                marks = ",".join("?" * len(all_gids))
-                for g in conn.execute(
-                    f"select id, name, icon_sha256 from guilds where is_dm = 0 and id in ({marks}) order by lower(name)",
-                    all_gids,
+            try:
+                rids = {str(x) for x in json.loads(member["roles"] or "[]")} if member else set()
+            except Exception:
+                rids = set()
+            if rids:
+                for r in conn.execute(
+                    "select id, name, color, position from roles where guild_id = ? order by position desc, id asc",
+                    (gid,),
                 ).fetchall():
-                    servers.append(
-                        {
-                            "guildId": str(g["id"]),
-                            "name": g["name"],
-                            "iconUrl": blob_url(g["icon_sha256"]),
-                            "archived": True,
-                            "nickname": gm_nicks.get(g["id"]),
-                            "viaAccount": None,
-                        }
-                    )
+                    if str(r["id"]) in rids:
+                        c = role_hex(r["color"])
+                        if c and banner_color == "#5865f2":
+                            banner_color = c
+                        roles_out.append({"id": str(r["id"]), "name": r["name"], "color": c or "#80848e"})
+            nrows = conn.execute(
+                "select nick, first_seen_at from nick_history where guild_id = ? and user_id = ? order by first_seen_at desc",
+                (gid, uid),
+            ).fetchall()
+            nicknames = [{"nickname": n["nick"], "firstSeenAt": n["first_seen_at"]} for n in nrows]
+            msg_count = conn.execute(
+                """select count(*) from messages m join channels c on c.id = m.channel_id
+                   where m.author_id = ? and c.guild_id = ?""",
+                (uid, gid),
+            ).fetchone()[0]
+        else:
+            msg_count = conn.execute("select count(*) from messages where author_id = ?", (uid,)).fetchone()[0]
+
+        avatars = conn.execute(
+            "select avatar_sha256, first_seen_at from avatar_history where user_id = ? order by first_seen_at desc",
+            (uid,),
+        ).fetchall()
+
+        gm_rows = conn.execute("select guild_id, nick from members where user_id = ?", (uid,)).fetchall()
+        msg_gids = conn.execute(
+            "select distinct c.guild_id from messages m join channels c on c.id = m.channel_id where m.author_id = ?",
+            (uid,),
+        ).fetchall()
+        all_gids = sorted({r["guild_id"] for r in gm_rows} | {r["guild_id"] for r in msg_gids})
+        gm_nicks = {r["guild_id"]: r["nick"] for r in gm_rows if r["nick"]}
+
+        servers = []
+        if all_gids:
+            marks = ",".join("?" * len(all_gids))
+            for g in conn.execute(
+                f"select id, name, icon_sha256 from guilds where is_dm = 0 and id in ({marks}) order by lower(name)",
+                all_gids,
+            ).fetchall():
+                servers.append(
+                    {
+                        "guildId": str(g["id"]),
+                        "name": g["name"],
+                        "iconUrl": blob_url(g["icon_sha256"]),
+                        "archived": True,
+                        "nickname": gm_nicks.get(g["id"]),
+                        "viaAccount": None,
+                    }
+                )
 
         return {
             "id": str(u["id"]),
@@ -842,12 +868,11 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
 
     @app.get("/api/admin/accounts")
     def admin_list_accounts():
-        with lock:
-            rows = conn.execute(
-                """select id, kind, user_id, name, avatar_sha256, sync_interval_min,
-                          state, activity, error, last_sync_at, updated_at
-                   from accounts order by id asc"""
-            ).fetchall()
+        rows = conn.execute(
+            """select id, kind, user_id, name, avatar_sha256, sync_interval_min,
+                      state, activity, error, last_sync_at, updated_at
+               from accounts order by id asc"""
+        ).fetchall()
         return {"accounts": [_serialize_account(r) for r in rows]}
 
     @app.post("/api/admin/accounts")
@@ -859,62 +884,60 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
         token = body.token.strip().strip('"').strip("'")
         if not token:
             raise HTTPException(400, "Empty token")
-        with lock:
-            try:
-                with conn:
-                    cur = conn.execute(
-                        "insert into accounts (kind, token, state, updated_at) values (?, ?, 'offline', ?)",
-                        (kind, token, db.now()),
-                    )
-                    acc_id = cur.lastrowid
-            except sqlite3.IntegrityError:
-                raise HTTPException(409, "Account with this token already exists")
-            row = conn.execute(
-                """select id, kind, user_id, name, avatar_sha256, sync_interval_min,
-                          state, activity, error, last_sync_at, updated_at
-                   from accounts where id = ?""",
-                (acc_id,),
-            ).fetchone()
+        try:
+            with conn:
+                cur = conn.execute(
+                    "insert into accounts (kind, token, state, updated_at) values (?, ?, 'offline', ?)",
+                    (kind, token, db.now()),
+                )
+                acc_id = cur.lastrowid
+        except sqlite3.IntegrityError:
+            raise HTTPException(409, "Account with this token already exists")
+        row = conn.execute(
+            """select id, kind, user_id, name, avatar_sha256, sync_interval_min,
+                      state, activity, error, last_sync_at, updated_at
+               from accounts where id = ?""",
+            (acc_id,),
+        ).fetchone()
         return _serialize_account(row)
 
     @app.get("/api/admin/accounts/{account_id}")
     def admin_get_account(account_id: str):
         aid = _parse_id(account_id, "account_id")
-        with lock:
-            acc = conn.execute(
-                """select id, kind, user_id, name, avatar_sha256, sync_interval_min,
-                          state, activity, error, last_sync_at, updated_at
-                   from accounts where id = ?""",
-                (aid,),
-            ).fetchone()
-            if not acc:
-                raise HTTPException(404, "Account not found")
+        acc = conn.execute(
+            """select id, kind, user_id, name, avatar_sha256, sync_interval_min,
+                      state, activity, error, last_sync_at, updated_at
+               from accounts where id = ?""",
+            (aid,),
+        ).fetchone()
+        if not acc:
+            raise HTTPException(404, "Account not found")
 
-            guilds = conn.execute(
-                """select ag.guild_id, ag.name, ag.icon_url, ag.member_count, ag.is_dm, ag.messages, ag.members,
-                          g.icon_sha256 as archived_icon_sha256
-                   from account_guilds ag
-                   left join guilds g on g.id = ag.guild_id
-                   where ag.account_id = ?
-                   order by ag.is_dm desc, lower(ag.name)""",
-                (aid,),
-            ).fetchall()
+        guilds = conn.execute(
+            """select ag.guild_id, ag.name, ag.icon_url, ag.member_count, ag.is_dm, ag.messages, ag.members,
+                      g.icon_sha256 as archived_icon_sha256
+               from account_guilds ag
+               left join guilds g on g.id = ag.guild_id
+               where ag.account_id = ?
+               order by ag.is_dm desc, lower(ag.name)""",
+            (aid,),
+        ).fetchall()
 
-            chans = conn.execute(
-                """select ac.channel_id, ac.guild_id, ac.name, ac.category, ac.icon_url, ac.position,
-                          ac.enabled, ac.priority,
-                          ch.icon_sha256 as archived_icon_sha256,
-                          ss.complete, ss.oldest_id, ss.newest_id, ss.error as sync_error, ss.updated_at as sync_updated_at,
-                          (select count(*) from messages m where m.channel_id = ac.channel_id)
-                          + (select count(*) from messages m join channels t on t.id = m.channel_id
-                             where t.parent_id = ac.channel_id) as msg_count  -- with its threads/posts
-                   from account_channels ac
-                   left join channels ch on ch.id = ac.channel_id
-                   left join sync_state ss on ss.channel_id = ac.channel_id
-                   where ac.account_id = ?
-                   order by ac.position, lower(ac.name)""",
-                (aid,),
-            ).fetchall()
+        chans = conn.execute(
+            """select ac.channel_id, ac.guild_id, ac.name, ac.category, ac.icon_url, ac.position,
+                      ac.enabled, ac.priority,
+                      ch.icon_sha256 as archived_icon_sha256,
+                      ss.complete, ss.oldest_id, ss.newest_id, ss.error as sync_error, ss.updated_at as sync_updated_at,
+                      (select count(*) from messages m where m.channel_id = ac.channel_id)
+                      + (select count(*) from messages m join channels t on t.id = m.channel_id
+                         where t.parent_id = ac.channel_id) as msg_count  -- with its threads/posts
+               from account_channels ac
+               left join channels ch on ch.id = ac.channel_id
+               left join sync_state ss on ss.channel_id = ac.channel_id
+               where ac.account_id = ?
+               order by ac.position, lower(ac.name)""",
+            (aid,),
+        ).fetchall()
 
         chans_by_guild: dict[int, list[dict[str, Any]]] = {}
         for c in chans:
@@ -979,29 +1002,27 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
         if interval is not None and interval < 1:
             raise HTTPException(400, "sync_interval_min must be >= 1 or null")
 
-        with lock:
-            with conn:
-                cur = conn.execute(
-                    "update accounts set sync_interval_min = ?, updated_at = ? where id = ?",
-                    (interval, db.now(), aid),
-                )
-            if cur.rowcount == 0:
-                raise HTTPException(404, "Account not found")
-            row = conn.execute(
-                """select id, kind, user_id, name, avatar_sha256, sync_interval_min,
-                          state, activity, error, last_sync_at, updated_at
-                   from accounts where id = ?""",
-                (aid,),
-            ).fetchone()
+        with conn:
+            cur = conn.execute(
+                "update accounts set sync_interval_min = ?, updated_at = ? where id = ?",
+                (interval, db.now(), aid),
+            )
+        if cur.rowcount == 0:
+            raise HTTPException(404, "Account not found")
+        row = conn.execute(
+            """select id, kind, user_id, name, avatar_sha256, sync_interval_min,
+                      state, activity, error, last_sync_at, updated_at
+               from accounts where id = ?""",
+            (aid,),
+        ).fetchone()
         return _serialize_account(row)
 
     @app.delete("/api/admin/accounts/{account_id}")
     def admin_delete_account(account_id: str):
         require_writable()
         aid = _parse_id(account_id, "account_id")
-        with lock:
-            with conn:
-                cur = conn.execute("delete from accounts where id = ?", (aid,))
+        with conn:
+            cur = conn.execute("delete from accounts where id = ?", (aid,))
         if cur.rowcount == 0:
             raise HTTPException(404, "Account not found")
         return {"ok": True}
@@ -1010,12 +1031,11 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
     def admin_sync_account_now(account_id: str):
         require_writable()
         aid = _parse_id(account_id, "account_id")
-        with lock:
-            with conn:
-                cur = conn.execute(
-                    "update accounts set last_sync_at = null, updated_at = ? where id = ?",
-                    (db.now(), aid),
-                )
+        with conn:
+            cur = conn.execute(
+                "update accounts set last_sync_at = null, updated_at = ? where id = ?",
+                (db.now(), aid),
+            )
         if cur.rowcount == 0:
             raise HTTPException(404, "Account not found")
         return {"ok": True}
@@ -1025,23 +1045,22 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
         require_writable()
         aid = _parse_id(account_id, "account_id")
         gid = _parse_id(guild_id, "guild_id")
-        with lock:
-            row = conn.execute(
-                "select 1 from account_guilds where account_id = ? and guild_id = ?", (aid, gid)
-            ).fetchone()
-            if not row:
-                raise HTTPException(404, "Account guild not found")
-            with conn:
-                if body.messages is not None:
-                    conn.execute(
-                        "update account_guilds set messages = ? where account_id = ? and guild_id = ?",
-                        (int(body.messages), aid, gid),
-                    )
-                if body.members is not None:
-                    conn.execute(
-                        "update account_guilds set members = ? where account_id = ? and guild_id = ?",
-                        (int(body.members), aid, gid),
-                    )
+        row = conn.execute(
+            "select 1 from account_guilds where account_id = ? and guild_id = ?", (aid, gid)
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Account guild not found")
+        with conn:
+            if body.messages is not None:
+                conn.execute(
+                    "update account_guilds set messages = ? where account_id = ? and guild_id = ?",
+                    (int(body.messages), aid, gid),
+                )
+            if body.members is not None:
+                conn.execute(
+                    "update account_guilds set members = ? where account_id = ? and guild_id = ?",
+                    (int(body.members), aid, gid),
+                )
         return {"ok": True}
 
     @app.patch("/api/admin/accounts/{account_id}/guilds/{guild_id}/channels")
@@ -1049,12 +1068,11 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
         require_writable()
         aid = _parse_id(account_id, "account_id")
         gid = _parse_id(guild_id, "guild_id")
-        with lock:
-            with conn:
-                conn.execute(
-                    "update account_channels set enabled = ? where account_id = ? and guild_id = ?",
-                    (int(body.enabled), aid, gid),
-                )
+        with conn:
+            conn.execute(
+                "update account_channels set enabled = ? where account_id = ? and guild_id = ?",
+                (int(body.enabled), aid, gid),
+            )
         return {"ok": True}
 
     @app.patch("/api/admin/accounts/{account_id}/channels/{channel_id}")
@@ -1062,70 +1080,68 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
         require_writable()
         aid = _parse_id(account_id, "account_id")
         cid = _parse_id(channel_id, "channel_id")
-        with lock:
-            row = conn.execute(
-                "select 1 from account_channels where account_id = ? and channel_id = ?", (aid, cid)
-            ).fetchone()
-            if not row:
-                raise HTTPException(404, "Account channel not found")
-            with conn:
-                if body.enabled is not None:
-                    conn.execute(
-                        "update account_channels set enabled = ? where account_id = ? and channel_id = ?",
-                        (int(body.enabled), aid, cid),
-                    )
-                if body.priority is not None:
-                    conn.execute(
-                        "update account_channels set priority = ? where account_id = ? and channel_id = ?",
-                        (int(body.priority), aid, cid),
-                    )
+        row = conn.execute(
+            "select 1 from account_channels where account_id = ? and channel_id = ?", (aid, cid)
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Account channel not found")
+        with conn:
+            if body.enabled is not None:
+                conn.execute(
+                    "update account_channels set enabled = ? where account_id = ? and channel_id = ?",
+                    (int(body.enabled), aid, cid),
+                )
+            if body.priority is not None:
+                conn.execute(
+                    "update account_channels set priority = ? where account_id = ? and channel_id = ?",
+                    (int(body.priority), aid, cid),
+                )
         return {"ok": True}
 
     @app.get("/api/admin/guilds")
     def admin_list_guilds():
-        with lock:
-            rows = conn.execute(
-                """select g.id, g.name, g.icon_sha256, g.is_dm, g.synced_at,
-                          (select count(*) from channels c where c.guild_id = g.id) as channel_count,
-                          (select count(*) from messages m join channels c on c.id = m.channel_id
-                           where c.guild_id = g.id) as message_count,
-                          (select count(*) from attachments a
-                           join messages m on m.id = a.message_id
-                           join channels c on c.id = m.channel_id
-                           where c.guild_id = g.id) as attachment_count
-                   from guilds g
-                   order by g.is_dm asc, lower(g.name)"""
-            ).fetchall()
-            out = []
-            for r in rows:
-                gid = r["id"]
-                blob_bytes = conn.execute(
-                    """select coalesce(sum(b.size), 0) from blobs b
-                       where b.sha256 in (
-                           select icon_sha256 from guilds where id = ? and icon_sha256 is not null
-                           union
-                           select icon_sha256 from channels where guild_id = ? and icon_sha256 is not null
-                           union
-                           select a.sha256 from attachments a
-                           join messages m on m.id = a.message_id
-                           join channels c on c.id = m.channel_id
-                           where c.guild_id = ? and a.sha256 is not null
-                       )""",
-                    (gid, gid, gid),
-                ).fetchone()[0]
-                out.append(
-                    {
-                        "id": str(gid),
-                        "name": r["name"],
-                        "iconUrl": blob_url(r["icon_sha256"]),
-                        "isDm": bool(r["is_dm"]),
-                        "syncedAt": r["synced_at"],
-                        "channelCount": r["channel_count"],
-                        "messageCount": r["message_count"],
-                        "attachmentCount": r["attachment_count"],
-                        "blobBytes": blob_bytes,
-                    }
-                )
+        rows = conn.execute(
+            """select g.id, g.name, g.icon_sha256, g.is_dm, g.synced_at,
+                      (select count(*) from channels c where c.guild_id = g.id) as channel_count,
+                      (select count(*) from messages m join channels c on c.id = m.channel_id
+                       where c.guild_id = g.id) as message_count,
+                      (select count(*) from attachments a
+                       join messages m on m.id = a.message_id
+                       join channels c on c.id = m.channel_id
+                       where c.guild_id = g.id) as attachment_count
+               from guilds g
+               order by g.is_dm asc, lower(g.name)"""
+        ).fetchall()
+        out = []
+        for r in rows:
+            gid = r["id"]
+            blob_bytes = conn.execute(
+                """select coalesce(sum(b.size), 0) from blobs b
+                   where b.sha256 in (
+                       select icon_sha256 from guilds where id = ? and icon_sha256 is not null
+                       union
+                       select icon_sha256 from channels where guild_id = ? and icon_sha256 is not null
+                       union
+                       select a.sha256 from attachments a
+                       join messages m on m.id = a.message_id
+                       join channels c on c.id = m.channel_id
+                       where c.guild_id = ? and a.sha256 is not null
+                   )""",
+                (gid, gid, gid),
+            ).fetchone()[0]
+            out.append(
+                {
+                    "id": str(gid),
+                    "name": r["name"],
+                    "iconUrl": blob_url(r["icon_sha256"]),
+                    "isDm": bool(r["is_dm"]),
+                    "syncedAt": r["synced_at"],
+                    "channelCount": r["channel_count"],
+                    "messageCount": r["message_count"],
+                    "attachmentCount": r["attachment_count"],
+                    "blobBytes": blob_bytes,
+                }
+            )
         return {"guilds": out}
 
     @app.delete("/api/admin/guilds/{guild_id}")
@@ -1136,17 +1152,15 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
         if job and not force:
             # removing now would delete what the snapshot is still copying
             raise HTTPException(409, "a snapshot of this server is still being made")
-        with lock:
-            exists = conn.execute("select 1 from guilds where id = ?", (gid,)).fetchone()
-            if not exists:
-                raise HTTPException(404, "Guild not found")
-            gc_files, gc_bytes = store.remove_guild(conn, blobs, gid)
+        exists = conn.execute("select 1 from guilds where id = ?", (gid,)).fetchone()
+        if not exists:
+            raise HTTPException(404, "Guild not found")
+        gc_files, gc_bytes = store.remove_guild(conn, blobs, gid)
         return {"ok": True, "gcFiles": gc_files, "gcBytes": gc_bytes}
 
     @app.get("/api/admin/settings")
     def admin_get_settings():
-        with lock:
-            values = _read_settings(conn)
+        values = _read_settings(conn)
         return {"settings": values, "defaults": {**TEXT_SETTINGS, **SETTINGS_DEFAULTS},
                 "envAdminIds": [p for p in re.split(r"[\s,;]+", os.environ.get("ARCHICORD_ADMINS", "")) if p]}
 
@@ -1176,29 +1190,27 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
                 raise HTTPException(400, f"{key} must be between {_SETTINGS_MIN[key]} and {db.MAX_INT}")
             updates[key] = val
 
-        with lock:
-            for key, val in updates.items():
-                db.set_setting(conn, key, str(val))
-            values = _read_settings(conn)
+        for key, val in updates.items():
+            db.set_setting(conn, key, str(val))
+        values = _read_settings(conn)
         return {"settings": values, "defaults": {**TEXT_SETTINGS, **SETTINGS_DEFAULTS},
                 "envAdminIds": [p for p in re.split(r"[\s,;]+", os.environ.get("ARCHICORD_ADMINS", "")) if p]}
 
     @app.get("/api/admin/mirrors")
     def admin_list_mirrors():
-        with lock:
-            rows = conn.execute(
-                """select mr.id, mr.source_channel_id, mr.dest_channel_id, mr.webhook_id,
-                          mr.created_by, mr.created_at,
-                          sc.name as source_channel_name, sg.name as source_guild_name,
-                          dc.name as dest_channel_name, dg.name as dest_guild_name,
-                          (select count(*) from mirror_map mm where mm.mirror_id = mr.id) as mirrored_count
-                   from mirrors mr
-                   left join channels sc on sc.id = mr.source_channel_id
-                   left join guilds sg on sg.id = sc.guild_id
-                   left join channels dc on dc.id = mr.dest_channel_id
-                   left join guilds dg on dg.id = dc.guild_id
-                   order by mr.id desc"""
-            ).fetchall()
+        rows = conn.execute(
+            """select mr.id, mr.source_channel_id, mr.dest_channel_id, mr.webhook_id,
+                      mr.created_by, mr.created_at,
+                      sc.name as source_channel_name, sg.name as source_guild_name,
+                      dc.name as dest_channel_name, dg.name as dest_guild_name,
+                      (select count(*) from mirror_map mm where mm.mirror_id = mr.id) as mirrored_count
+               from mirrors mr
+               left join channels sc on sc.id = mr.source_channel_id
+               left join guilds sg on sg.id = sc.guild_id
+               left join channels dc on dc.id = mr.dest_channel_id
+               left join guilds dg on dg.id = dc.guild_id
+               order by mr.id desc"""
+        ).fetchall()
         return {
             "mirrors": [
                 {
@@ -1222,9 +1234,8 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
     def admin_delete_mirror(mirror_id: str):
         require_writable()
         mid = _parse_id(mirror_id, "mirror_id")
-        with lock:
-            with conn:
-                cur = conn.execute("delete from mirrors where id = ?", (mid,))
+        with conn:
+            cur = conn.execute("delete from mirrors where id = ?", (mid,))
         if cur.rowcount == 0:
             raise HTTPException(404, "Mirror not found")
         return {"ok": True}
@@ -1257,8 +1268,7 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
                          and (kind is None or j["kind"] == kind)), None)
 
     def start_job(kind: str, gid: int, work) -> dict[str, Any]:
-        with lock:
-            row = conn.execute("select name from guilds where id = ?", (gid,)).fetchone()
+        row = conn.execute("select name from guilds where id = ?", (gid,)).fetchone()
         if row is None:
             raise HTTPException(404, "Guild not found")
         if running_job(gid, kind):
