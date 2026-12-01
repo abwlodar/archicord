@@ -112,8 +112,9 @@ class BotApi:
 
 
 async def http_chunks(session: aiohttp.ClientSession, url: str) -> AsyncIterator[bytes]:
-    """Stream a cdn file. Raises DiscordError on http errors (expired links give 404/403)."""
-    async with session.get(url) as resp:
+    """Stream a cdn file. Raises DiscordError on http errors (expired links give 404/403).
+    A plain user agent: imgur and others answer 429 to aiohttp's default one."""
+    async with session.get(url, headers={"User-Agent": "archicord"}) as resp:
         if resp.status != 200:
             raise DiscordError(resp.status, f"download failed: {url.split('?')[0]}")
         async for chunk in resp.content.iter_chunked(1 << 16):
