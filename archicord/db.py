@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 DB_NAME = "archicord.db"
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 # each entry upgrades from version i to i+1; entry 0 creates the schema
 MIGRATIONS: list[str] = [
@@ -39,6 +39,11 @@ MIGRATIONS: list[str] = [
     """
     alter table users add column discriminator text;      -- legacy #1234 tags, still on bots
     alter table messages add column call_ended_at text;   -- dm calls
+    """,
+    # 4: attachments can be left out per server (or the dms as a whole) and per channel (or dm)
+    """
+    alter table account_guilds add column attachments integer not null default 1;
+    alter table account_channels add column attachments integer not null default 1;
     """,
 ]
 
