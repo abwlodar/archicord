@@ -6,7 +6,6 @@
     archicord import <x.zip>            unpack a snapshot into an empty data dir
     archicord remove-guild <guild>      drop a server and its unshared files
     archicord gc                        delete files nothing points at
-    archicord migrate-v1 ...            one-time import from archicord v1
 
 the data directory is ARCHICORD_DATA (default ./data) or --data.
 """
@@ -63,11 +62,6 @@ def main() -> None:
     r = sub.add_parser("remove-guild")
     r.add_argument("guild", type=int)
     sub.add_parser("gc")
-    m = sub.add_parser("migrate-v1")
-    m.add_argument("--dsn", required=True, help="postgresql://user:pass@host/db of archicord v1")
-    m.add_argument("--attachments", type=Path, required=True)
-    m.add_argument("--limit", type=int)
-    m.add_argument("--user-token-env", help="env var holding v1's SELF_TOKEN, keeps the selfbot selection")
     args = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -88,10 +82,6 @@ def main() -> None:
         conn, blobs = db.connect(args.data), BlobStore(args.data)
         files, freed = store.remove_guild(conn, blobs, args.guild) if args.cmd == "remove-guild" else blobs.gc(conn)
         print(f"removed {files} files, {freed / 1e6:.1f} MB")
-    elif args.cmd == "migrate-v1":
-        from .migrate_v1 import migrate
-        token = os.environ.get(args.user_token_env) if args.user_token_env else None
-        print(migrate(args.dsn, args.attachments, args.data, args.limit, user_token=token))
 
 
 if __name__ == "__main__":
