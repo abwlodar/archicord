@@ -1,0 +1,12 @@
+# one container: web ui on :8080 (browse at /, manage at /admin) + syncing.
+# everything lives in ./data: archicord.db and blobs/. the ui has no login yet,
+# keep it on a trusted network or behind a reverse proxy with auth.
+services:
+  archicord:
+    build: .
+    image: archicord:local
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/data
