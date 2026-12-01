@@ -225,8 +225,8 @@ def _embed(e: dict, i: int, files: dict[str, str]) -> dict[str, Any]:
     """Discord's embed json -> the ui's shape; pictures from the archive when stored."""
     def media(key: str) -> str | None:
         o = e.get(key) or {}
-        url = o.get("proxy_url") or o.get("url")
-        return files.get(url) or url
+        # stored under the original address (earlier: the proxy one); unstored, the proxy still shows it
+        return files.get(o.get("url")) or files.get(o.get("proxy_url")) or o.get("proxy_url") or o.get("url")
     return {
         "id": i,
         "type": e.get("type"),
