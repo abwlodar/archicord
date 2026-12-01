@@ -142,6 +142,21 @@ def test_new_messages_and_edits(env):
     assert conn.execute("select content from messages where id = ?", (int(latest["id"]),)).fetchone()[0] == "edited text"
 
 
+def test_deletion_in_recheck_window(env):
+    conn, blobs = env
+    api = FakeApi(150)
+    s = Syncer(conn, blobs, api, 1, files())
+    run(s.discover())
+    select_all(conn)
+    run(s.run_once())
+    gone_recent = api.store[CHANNEL].pop(-5)   # inside the newest page
+    gone_old = api.store[CHANNEL].pop(3)       # far outside the re-read window
+    run(s.run_once())
+    deleted = {r[0] for r in conn.execute("select id from messages where deleted_at is not null")}
+    assert deleted == {int(gone_recent["id"])}
+    assert conn.execute("select count(*) from messages").fetchone()[0] == 150  # nothing removed
+
+
 def test_threads_are_archived_as_channels(env):
     conn, blobs = env
     api = FakeApi(5)

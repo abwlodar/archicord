@@ -24,8 +24,7 @@ create table accounts (
     user_id           integer,
     name              text,
     avatar_sha256     text references blobs (sha256),
-    sync_mode         text not null default 'interval' check (sync_mode in ('interval', 'live')),
-    sync_interval_min integer not null default 60,
+    sync_interval_min integer,  -- null = default for the kind: bot 5, user 15
     state             text not null default 'offline',
     activity          text,
     error             text,

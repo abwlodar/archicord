@@ -14,7 +14,7 @@ import logging
 import sqlite3
 from collections.abc import AsyncIterator, Callable
 
-from . import ingest
+from . import ingest, store
 from .blobs import BlobStore, TooLarge
 from .db import now
 from .rest import DiscordError, Forbidden, NotFound
@@ -197,14 +197,20 @@ class Syncer:
         label = f"#{name[0] if name else channel_id}"
         total = 0
         try:
-            # 0. re-read the newest messages to catch edits since the last pass
+            # 0. re-read the newest messages: a changed text is an edit, a stored
+            #    message in the re-read id range that discord no longer returns
+            #    was deleted. older deletions are not noticed (no api for them)
             before = None
             for _ in range(self.recheck_pages if row and newest else 0):
                 page = await self.api.messages(channel_id, before=before)
                 if not page:
                     break
-                await self._store([m for m in page if int(m["id"]) <= newest], gid_for_members)
-                before = min(int(m["id"]) for m in page)
+                known = [m for m in page if int(m["id"]) <= newest]
+                await self._store(known, gid_for_members)
+                low = min(int(m["id"]) for m in page)
+                high = before - 1 if before else newest
+                self._mark_missing(channel_id, low, high, {int(m["id"]) for m in page})
+                before = low
             # 1. forward: everything newer than what is stored (or the newest page)
             while True:
                 page = await self.api.messages(channel_id, after=newest) if newest else \
@@ -240,6 +246,14 @@ class Syncer:
             self._save_state(channel_id, oldest, newest, complete, str(e)[:500])
             log.warning("%s failed: %s", label, e)
         return total
+
+    def _mark_missing(self, channel_id: int, low: int, high: int, present: set[int]) -> None:
+        with self.conn:
+            for (mid,) in self.conn.execute(
+                    "select id from messages where channel_id = ? and id between ? and ? and deleted_at is null",
+                    (channel_id, low, high)).fetchall():
+                if mid not in present:
+                    store.mark_deleted(self.conn, mid)
 
     def _is_dm_guild(self, gid: int) -> bool:
         row = self.conn.execute("select is_dm from guilds where id = ?", (gid,)).fetchone()
