@@ -23,6 +23,7 @@ import type {
   AdminMirror,
   AdminSettings,
   ExportFile,
+  Job,
 } from '../types';
 
 export type AdminSection = 'accounts' | 'guilds' | 'exports' | 'mirrors' | 'settings';
@@ -572,13 +573,79 @@ function AccountsSection({
   );
 }
 
-function GuildsSection({ onArchiveChanged }: { onArchiveChanged: () => void }) {
+// snapshots and dce exports run on the server in the background: poll while one is running
+function useJobs() {
+  const [jobs, setJobs] = useState<Job[]>([]);
+  const refresh = useCallback(async () => {
+    try {
+      const res = await api.get<{ jobs: Job[] }>('/api/admin/jobs');
+      setJobs(res.jobs);
+    } catch {
+      // keep the last known state; the next poll retries
+    }
+  }, []);
+  const running = jobs.some((j) => j.state === 'running');
+  useEffect(() => {
+    refresh();
+    const t = setInterval(refresh, running ? 1000 : 5000);
+    return () => clearInterval(t);
+  }, [refresh, running]);
+  return { jobs, refresh };
+}
+
+type JobsProps = { jobs: Job[]; refreshJobs: () => Promise<void> };
+
+const jobLabel = (j: Job) => (j.kind === 'snapshot' ? 'Snapshot' : 'DCE export');
+
+function JobProgress({ job }: { job: Job }) {
+  const pct = Math.floor(job.progress * 100);
+  return (
+    <div className="min-w-0 space-y-1.5">
+      <div className="flex items-center justify-between gap-3 text-xs">
+        <span className="text-[#dbdee1] truncate">
+          {jobLabel(job)} of <span className="font-semibold text-[#f2f3f5]">{job.guildName}</span>
+          {job.state === 'running' ? ' in progress' : job.state === 'done' ? ' ready' : ' failed'}
+        </span>
+        {job.state === 'running' && <span className="tabular-nums text-[#949ba4] shrink-0">{pct}%</span>}
+        {job.state === 'done' && job.filename && (
+          <a
+            href={`/api/admin/exports/${encodeURIComponent(job.filename)}`}
+            className="inline-flex items-center gap-1 text-[#00a8fc] hover:underline shrink-0"
+          >
+            <Download className="w-3.5 h-3.5" /> Download
+          </a>
+        )}
+      </div>
+      {job.state === 'running' && (
+        <div className="h-1.5 rounded-full bg-[#1e1f22] overflow-hidden">
+          <div
+            className="h-full rounded-full bg-[#5865f2] transition-[width] duration-700"
+            style={{ width: `${Math.max(pct, 2)}%` }}
+          />
+        </div>
+      )}
+      <div className={`text-[11px] truncate ${job.state === 'failed' ? 'text-[#f23f43]' : 'text-[#949ba4]'}`}>
+        {job.state === 'failed'
+          ? job.error
+          : job.state === 'done'
+            ? `${job.filename} (${fmtBytes(job.size)})`
+            : job.message}
+      </div>
+    </div>
+  );
+}
+
+function GuildsSection({ onArchiveChanged, jobs, refreshJobs }: { onArchiveChanged: () => void } & JobsProps) {
   const [guilds, setGuilds] = useState<AdminGuildItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [removeTarget, setRemoveTarget] = useState<AdminGuildItem | null>(null);
-  const [snapshotResult, setSnapshotResult] = useState<{ filename: string; size: number } | null>(null);
-  const [snapshotBusy, setSnapshotBusy] = useState(false);
+  const [askForce, setAskForce] = useState(false);
+  const [starting, setStarting] = useState(false);
+  // jobs are newest first: the latest snapshot of a server tells its state
+  const snapshotOf = (id: string) => jobs.find((j) => j.kind === 'snapshot' && j.guildId === id);
+  const targetSnapshot = removeTarget ? snapshotOf(removeTarget.id) : undefined;
+  const snapshotRunning = targetSnapshot?.state === 'running';
 
   const load = useCallback(async () => {
     const res = await api.get<{ guilds: AdminGuildItem[] }>('/api/admin/guilds');
@@ -591,29 +658,30 @@ function GuildsSection({ onArchiveChanged }: { onArchiveChanged: () => void }) {
 
   const makeSnapshotBeforeRemove = async () => {
     if (!removeTarget) return;
-    setSnapshotBusy(true);
+    setStarting(true);
     setError(null);
     try {
-      const res = await api.post<{ ok: boolean; filename: string; size: number }>(
-        '/api/admin/exports/snapshot',
-        { guildId: removeTarget.id }
-      );
-      setSnapshotResult({ filename: res.filename, size: res.size });
+      await api.post('/api/admin/exports/snapshot', { guildId: removeTarget.id });
+      await refreshJobs();
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setSnapshotBusy(false);
+      setStarting(false);
     }
   };
 
-  const confirmRemove = async () => {
+  const confirmRemove = async (force = false) => {
     if (!removeTarget) return;
+    if (snapshotRunning && !force) {
+      setAskForce(true);
+      return;
+    }
     setBusyId(removeTarget.id);
     setError(null);
     try {
-      await api.del(`/api/admin/guilds/${encodeURIComponent(removeTarget.id)}`);
+      await api.del(`/api/admin/guilds/${encodeURIComponent(removeTarget.id)}${force ? '?force=true' : ''}`);
       setRemoveTarget(null);
-      setSnapshotResult(null);
+      setAskForce(false);
       await load();
       onArchiveChanged();
     } catch (e: unknown) {
@@ -665,13 +733,18 @@ function GuildsSection({ onArchiveChanged }: { onArchiveChanged: () => void }) {
                     {fmtNum(g.messageCount)} messages · {g.attachmentCount.toLocaleString()} attachments ·{' '}
                     {fmtBytes(g.blobBytes)} blobs
                   </div>
+                  {snapshotOf(g.id)?.state === 'running' && (
+                    <div className="mt-2 max-w-sm">
+                      <JobProgress job={snapshotOf(g.id)!} />
+                    </div>
+                  )}
                 </div>
                 <button
                   type="button"
                   disabled={busyId === g.id}
                   onClick={() => {
                     setRemoveTarget(g);
-                    setSnapshotResult(null);
+                    setAskForce(false);
                     setError(null);
                   }}
                   className="inline-flex items-center gap-1.5 px-3 h-8 rounded bg-[#f23f43]/15 hover:bg-[#f23f43]/25 text-[#f23f43] text-xs font-medium cursor-pointer shrink-0"
@@ -709,29 +782,48 @@ function GuildsSection({ onArchiveChanged }: { onArchiveChanged: () => void }) {
               unshared blobs ({fmtBytes(removeTarget.blobBytes)}). You can save a portable snapshot first.
             </p>
 
-            {snapshotResult && (
-              <div className="p-3 rounded bg-[#23a559]/15 text-[#23a559] text-xs flex items-center justify-between gap-2">
-                <span className="truncate">
-                  Snapshot ready: {snapshotResult.filename} ({fmtBytes(snapshotResult.size)})
-                </span>
-                <a
-                  href={`/api/admin/exports/${encodeURIComponent(snapshotResult.filename)}`}
-                  className="underline font-medium shrink-0"
-                >
-                  Download
-                </a>
+            {targetSnapshot && (
+              <div className="p-3 rounded bg-[#1e1f22]">
+                <JobProgress job={targetSnapshot} />
+              </div>
+            )}
+
+            {askForce && snapshotRunning && (
+              <div className="p-3 rounded bg-[#f0b232]/15 text-[#f0b232] text-xs space-y-2">
+                <p>
+                  <span className="font-semibold">The snapshot is not finished yet.</span> Removing the server now
+                  deletes the data it is still copying, so the snapshot will fail. You can close this window: the
+                  snapshot keeps running in the background.
+                </p>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAskForce(false)}
+                    className="px-3 py-1 rounded text-[#dbdee1] hover:bg-[#35373c] cursor-pointer"
+                  >
+                    Wait for it
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyId === removeTarget.id}
+                    onClick={() => confirmRemove(true)}
+                    className="px-3 py-1 rounded font-medium bg-[#f23f43] hover:bg-[#d83539] text-white disabled:opacity-40 cursor-pointer"
+                  >
+                    Remove anyway
+                  </button>
+                </div>
               </div>
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10">
               <button
                 type="button"
-                disabled={snapshotBusy}
+                disabled={starting || snapshotRunning}
                 onClick={makeSnapshotBeforeRemove}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-sm bg-[#404249] hover:bg-[#4e5058] text-[#f2f3f5] disabled:opacity-40 cursor-pointer"
               >
                 <Package className="w-4 h-4" />
-                {snapshotBusy ? 'Creating snapshot...' : 'Make snapshot first'}
+                {snapshotRunning ? 'Snapshot in progress' : 'Make snapshot first'}
               </button>
               <div className="flex gap-2">
                 <button
@@ -743,9 +835,12 @@ function GuildsSection({ onArchiveChanged }: { onArchiveChanged: () => void }) {
                 </button>
                 <button
                   type="button"
-                  disabled={busyId === removeTarget.id}
-                  onClick={confirmRemove}
-                  className="px-4 py-1.5 rounded text-sm font-medium bg-[#f23f43] hover:bg-[#d83539] text-white disabled:opacity-40 cursor-pointer"
+                  disabled={busyId === removeTarget.id || askForce}
+                  onClick={() => confirmRemove()}
+                  title={snapshotRunning ? 'A snapshot of this server is still being made' : undefined}
+                  className={`px-4 py-1.5 rounded text-sm font-medium text-white disabled:opacity-40 cursor-pointer ${
+                    snapshotRunning ? 'bg-[#f23f43]/40 hover:bg-[#f23f43]/50' : 'bg-[#f23f43] hover:bg-[#d83539]'
+                  }`}
                 >
                   {busyId === removeTarget.id ? 'Removing...' : 'Remove'}
                 </button>
@@ -758,13 +853,15 @@ function GuildsSection({ onArchiveChanged }: { onArchiveChanged: () => void }) {
   );
 }
 
-function ExportsSection() {
+function ExportsSection({ jobs, refreshJobs }: JobsProps) {
   const [guilds, setGuilds] = useState<AdminGuildItem[]>([]);
   const [files, setFiles] = useState<ExportFile[] | null>(null);
   const [selectedGuild, setSelectedGuild] = useState('');
-  const [busy, setBusy] = useState<'snapshot' | 'dce' | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
+  const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const runningFor = (kind: Job['kind']) =>
+    jobs.some((j) => j.state === 'running' && j.kind === kind && j.guildId === selectedGuild);
+  const finished = jobs.filter((j) => j.state !== 'running').length;
 
   const load = useCallback(async () => {
     const [gRes, eRes] = await Promise.all([
@@ -780,24 +877,19 @@ function ExportsSection() {
 
   useEffect(() => {
     load().catch((e) => setError(String(e.message || e)));
-  }, [load]);
+  }, [load, finished]); // a job that finished adds a file
 
-  const runExport = async (kind: 'snapshot' | 'dce') => {
+  const runExport = async (kind: Job['kind']) => {
     if (!selectedGuild) return;
-    setBusy(kind);
+    setStarting(true);
     setError(null);
-    setMessage(null);
     try {
-      const res = await api.post<{ ok: boolean; filename: string; size: number }>(
-        `/api/admin/exports/${kind}`,
-        { guildId: selectedGuild }
-      );
-      setMessage(`Created ${res.filename} (${fmtBytes(res.size)})`);
-      await load();
+      await api.post(`/api/admin/exports/${kind}`, { guildId: selectedGuild });
+      await refreshJobs();
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(null);
+      setStarting(false);
     }
   };
 
@@ -819,7 +911,6 @@ function ExportsSection() {
 
       <div className="p-6 max-w-4xl space-y-5">
         {error && <div className="p-3 rounded bg-[#f23f43]/15 text-[#f23f43] text-xs">{error}</div>}
-        {message && <div className="p-3 rounded bg-[#23a559]/15 text-[#23a559] text-xs">{message}</div>}
 
         <div className="rounded-lg bg-[#2b2d31] p-4 space-y-3">
           <div className="text-sm font-semibold text-[#f2f3f5]">Create export</div>
@@ -838,26 +929,35 @@ function ExportsSection() {
             </select>
             <button
               type="button"
-              disabled={!selectedGuild || busy !== null}
+              disabled={!selectedGuild || starting || runningFor('snapshot')}
               onClick={() => runExport('snapshot')}
               className="px-4 h-9 rounded bg-[#5865f2] hover:bg-[#4752c4] disabled:opacity-40 text-sm font-medium text-white cursor-pointer"
             >
-              {busy === 'snapshot' ? 'Creating...' : 'Snapshot (.zip)'}
+              Snapshot (.zip)
             </button>
             <button
               type="button"
-              disabled={!selectedGuild || busy !== null}
+              disabled={!selectedGuild || starting || runningFor('dce')}
               onClick={() => runExport('dce')}
               className="px-4 h-9 rounded bg-[#404249] hover:bg-[#4e5058] disabled:opacity-40 text-sm font-medium text-[#f2f3f5] cursor-pointer"
             >
-              {busy === 'dce' ? 'Exporting...' : 'Export DCE (.zip)'}
+              Export DCE (.zip)
             </button>
           </div>
           <p className="text-xs text-[#949ba4]">
             Snapshot creates a portable archicord archive (.zip) with SQLite and blobs. Export DCE writes
-            DiscordChatExporter-compatible JSON and media.
+            DiscordChatExporter-compatible JSON and media. Both run in the background: you can leave this page.
           </p>
         </div>
+
+        {jobs.length > 0 && (
+          <div className="rounded-lg bg-[#2b2d31] p-4 space-y-4">
+            <div className="text-sm font-semibold text-[#f2f3f5]">Jobs</div>
+            {jobs.slice(0, 8).map((j) => (
+              <JobProgress key={j.id} job={j} />
+            ))}
+          </div>
+        )}
 
         <div className="rounded-lg bg-[#2b2d31] overflow-x-auto">
           <table className="w-full text-left text-sm border-collapse">
@@ -997,14 +1097,18 @@ function MirrorsSection() {
 
 function SettingsSection() {
   const [form, setForm] = useState<AdminSettings | null>(null);
+  const [envAdmins, setEnvAdmins] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     api
-      .get<{ settings: AdminSettings }>('/api/admin/settings')
-      .then((res) => setForm(res.settings))
+      .get<{ settings: AdminSettings; envAdminIds: string[] }>('/api/admin/settings')
+      .then((res) => {
+        setForm(res.settings);
+        setEnvAdmins(res.envAdminIds || []);
+      })
       .catch((e) => setError(String(e.message || e)));
   }, []);
 
@@ -1040,6 +1144,22 @@ function SettingsSection() {
           </div>
         ) : (
           <div className="rounded-lg bg-[#2b2d31] p-5 space-y-4 text-sm">
+            <div>
+              <label className="block font-medium text-[#f2f3f5] mb-1">Admin user ids</label>
+              <input
+                type="text"
+                value={form.admin_user_ids || ''}
+                placeholder="123456789012345678, ..."
+                onChange={(e) => setForm({ ...form, admin_user_ids: e.target.value.replace(/[^\d,\s]/g, '') })}
+                className="w-full h-9 px-3 rounded bg-[#1e1f22] text-[#dbdee1] font-mono text-xs outline-none focus:ring-1 focus:ring-[#5865f2]"
+              />
+              <p className="text-xs text-[#949ba4] mt-1">
+                Discord users allowed to use the bot&apos;s commands (/mirror, /unmirror, /mirrors), comma
+                separated. Nobody can until one is set.
+                {envAdmins.length > 0 && <> Also from ARCHICORD_ADMINS: {envAdmins.join(', ')}.</>}
+              </p>
+            </div>
+
             <div>
               <label className="block font-medium text-[#f2f3f5] mb-1">
                 Max attachment size (bytes)
@@ -1151,6 +1271,8 @@ function SettingsSection() {
 }
 
 export default function AdminView({ section, accountId, onNavigate, onArchiveChanged }: AdminViewProps) {
+  const { jobs, refresh: refreshJobs } = useJobs();
+  const running = jobs.filter((j) => j.state === 'running');
   const navItems: { id: AdminSection; label: string; to: string; icon: React.ReactNode }[] = [
     { id: 'accounts', label: 'Accounts', to: '/admin/accounts', icon: <UserCog className="w-4 h-4 shrink-0" /> },
     { id: 'guilds', label: 'Archived Servers', to: '/admin/guilds', icon: <Server className="w-4 h-4 shrink-0" /> },
@@ -1194,9 +1316,22 @@ export default function AdminView({ section, accountId, onNavigate, onArchiveCha
       </aside>
 
       <main className="flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden">
+        {section !== 'exports' && running.length > 0 && (
+          <button
+            type="button"
+            onClick={() => onNavigate('/admin/exports')}
+            className="shrink-0 px-6 py-2 bg-[#2b2d31] border-b border-[#1e1f22] text-left space-y-2 hover:bg-[#2e3035] cursor-pointer"
+          >
+            {running.map((j) => (
+              <JobProgress key={j.id} job={j} />
+            ))}
+          </button>
+        )}
         {section === 'accounts' && <AccountsSection accountId={accountId} onNavigate={onNavigate} />}
-        {section === 'guilds' && <GuildsSection onArchiveChanged={onArchiveChanged} />}
-        {section === 'exports' && <ExportsSection />}
+        {section === 'guilds' && (
+          <GuildsSection onArchiveChanged={onArchiveChanged} jobs={jobs} refreshJobs={refreshJobs} />
+        )}
+        {section === 'exports' && <ExportsSection jobs={jobs} refreshJobs={refreshJobs} />}
         {section === 'mirrors' && <MirrorsSection />}
         {section === 'settings' && <SettingsSection />}
       </main>

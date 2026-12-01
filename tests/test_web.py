@@ -1,3 +1,5 @@
+import threading
+import time
 import zipfile
 from pathlib import Path
 
@@ -228,6 +230,16 @@ def test_browser_endpoints_blobs_and_string_ids(tmp_path):
         assert [m["id"] for m in sr["messages"]] == [str(MSG2_ID)]
 
 
+def wait_job(client, job_id, timeout=30):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        job = next(j for j in client.get("/api/admin/jobs").json()["jobs"] if j["id"] == job_id)
+        if job["state"] != "running":
+            return job
+        time.sleep(0.05)
+    raise AssertionError("job did not finish")
+
+
 def test_admin_accounts_guilds_settings_mirrors_and_exports(tmp_path):
     shas = _seed_archive(tmp_path)
     app = create_app(tmp_path)
@@ -302,10 +314,13 @@ def test_admin_accounts_guilds_settings_mirrors_and_exports(tmp_path):
         # Settings defaults + update
         s0 = client.get("/api/admin/settings").json()["settings"]
         assert s0 == {"max_file_size": 104857600, "recheck_pages": 1, "mirror_interval_s": 60, "profile_delay_s": 3, "request_delay_s": 0,
-                      "report_channel_id": "", "report_interval_h": 24}
+                      "report_channel_id": "", "report_interval_h": 24, "admin_user_ids": ""}
         s1 = client.patch("/api/admin/settings", json={"recheck_pages": 3, "mirror_interval_s": 30}).json()["settings"]
         assert s1["recheck_pages"] == 3 and s1["mirror_interval_s"] == 30
         assert client.patch("/api/admin/settings", json={"unknown_key": 1}).status_code == 400
+        s2 = client.patch("/api/admin/settings", json={"admin_user_ids": " 111, 222 "}).json()["settings"]
+        assert s2["admin_user_ids"] == "111,222"
+        assert client.patch("/api/admin/settings", json={"admin_user_ids": "abc"}).status_code == 400
 
         # Mirrors list (no webhook_token) + delete
         mirrors = client.get("/api/admin/mirrors").json()["mirrors"]
@@ -317,11 +332,14 @@ def test_admin_accounts_guilds_settings_mirrors_and_exports(tmp_path):
         assert client.get("/api/admin/mirrors").json()["mirrors"] == []
 
         # Exports (real archicord.exports.snapshot and export_dce)
-        snap = client.post("/api/admin/exports/snapshot", json={"guildId": str(GUILD_ID)}).json()
-        assert snap["ok"] is True and snap["filename"].endswith(".zip") and snap["size"] > 0
+        res = client.post("/api/admin/exports/snapshot", json={"guildId": str(GUILD_ID)})
+        assert res.status_code == 202 and res.json()["job"]["state"] == "running"
+        snap = wait_job(client, res.json()["job"]["id"])
+        assert snap["state"] == "done" and snap["filename"].endswith(".zip") and snap["size"] > 0
 
-        dce = client.post("/api/admin/exports/dce", json={"guildId": str(GUILD_ID)}).json()
-        assert dce["ok"] is True and dce["filename"].endswith(".zip") and dce["size"] > 0
+        res = client.post("/api/admin/exports/dce", json={"guildId": str(GUILD_ID)})
+        dce = wait_job(client, res.json()["job"]["id"])
+        assert dce["state"] == "done" and dce["filename"].endswith(".zip") and dce["size"] > 0
 
         exp_list = client.get("/api/admin/exports").json()["files"]
         assert {f["filename"] for f in exp_list} == {snap["filename"], dce["filename"]}
@@ -383,3 +401,30 @@ def test_readonly_mode_and_spa_static_serving(tmp_path, monkeypatch):
         assert "archicord-spa" in client.get("/guild/123").text
         assert "archicord-spa" in client.get("/admin").text
         assert client.get("/api/nonexistent").status_code == 404
+
+
+def test_remove_guild_waits_for_running_snapshot(tmp_path, monkeypatch):
+    from archicord import exports
+
+    data = tmp_path
+    conn = db.connect(data)
+    with conn:
+        conn.execute("insert into guilds (id, name, created_at) values (?, 'g', 'now')", (GUILD_ID,))
+    release = threading.Event()
+
+    def slow_snapshot(data_dir, gid, out, progress=None):
+        progress(0.4, "files 2/5")
+        release.wait(10)
+        raise RuntimeError("guild vanished")
+
+    monkeypatch.setattr(exports, "snapshot", slow_snapshot)
+    with TestClient(create_app(data)) as client:
+        job = client.post("/api/admin/exports/snapshot", json={"guildId": str(GUILD_ID)}).json()["job"]
+        assert client.post("/api/admin/exports/snapshot", json={"guildId": str(GUILD_ID)}).status_code == 409
+        res = client.delete(f"/api/admin/guilds/{GUILD_ID}")
+        assert res.status_code == 409 and "40%" in res.json()["detail"]
+        assert client.delete(f"/api/admin/guilds/{GUILD_ID}?force=true").status_code == 200
+        release.set()
+        failed = wait_job(client, job["id"])
+        assert failed["state"] == "failed" and "vanished" in failed["error"]
+        assert client.get("/api/admin/exports").json()["files"] == []

@@ -102,8 +102,18 @@ def _serialize_account(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+# settings that are text, not numbers
+TEXT_SETTINGS: dict[str, str] = {
+    # discord user ids allowed to use the bot's slash commands (/mirror, ...), comma separated.
+    # ARCHICORD_ADMINS in the environment adds more
+    "admin_user_ids": "",
+}
+
+
 def _read_settings(conn: sqlite3.Connection) -> dict[str, int | str]:
     out: dict[str, int | str] = {}
+    for key, default in TEXT_SETTINGS.items():
+        out[key] = db.get_setting(conn, key, default) or ""
     for key, default in SETTINGS_DEFAULTS.items():
         raw = db.get_setting(conn, key)
         try:
@@ -1083,9 +1093,13 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
         return {"guilds": out}
 
     @app.delete("/api/admin/guilds/{guild_id}")
-    def admin_remove_guild(guild_id: str):
+    def admin_remove_guild(guild_id: str, force: bool = False):
         require_writable()
         gid = _parse_id(guild_id, "guild_id")
+        job = running_job(gid, "snapshot")
+        if job and not force:
+            # removing now would delete what the snapshot is still copying
+            raise HTTPException(409, f"a snapshot of this server is still being made ({job['progress']:.0%})")
         with lock:
             exists = conn.execute("select 1 from guilds where id = ?", (gid,)).fetchone()
             if not exists:
@@ -1097,14 +1111,21 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
     def admin_get_settings():
         with lock:
             values = _read_settings(conn)
-        return {"settings": values, "defaults": dict(SETTINGS_DEFAULTS)}
+        return {"settings": values, "defaults": {**TEXT_SETTINGS, **SETTINGS_DEFAULTS},
+                "envAdminIds": [p for p in re.split(r"[\s,;]+", os.environ.get("ARCHICORD_ADMINS", "")) if p]}
 
     @app.patch("/api/admin/settings")
     @app.put("/api/admin/settings")
     def admin_update_settings(body: dict[str, Any]):
         require_writable()
-        updates: dict[str, int] = {}
+        updates: dict[str, int | str] = {}
         for key, raw in body.items():
+            if key in TEXT_SETTINGS:
+                ids = [p for p in re.split(r"[\s,;]+", str(raw or "")) if p]
+                if not all(p.isdigit() for p in ids):
+                    raise HTTPException(400, f"{key} must be discord user ids separated by commas")
+                updates[key] = ",".join(dict.fromkeys(ids))
+                continue
             if key not in SETTINGS_DEFAULTS:
                 raise HTTPException(400, f"Unknown setting: {key}")
             if isinstance(raw, bool):
@@ -1123,7 +1144,8 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
             for key, val in updates.items():
                 db.set_setting(conn, key, str(val))
             values = _read_settings(conn)
-        return {"settings": values, "defaults": dict(SETTINGS_DEFAULTS)}
+        return {"settings": values, "defaults": {**TEXT_SETTINGS, **SETTINGS_DEFAULTS},
+                "envAdminIds": [p for p in re.split(r"[\s,;]+", os.environ.get("ARCHICORD_ADMINS", "")) if p]}
 
     @app.get("/api/admin/mirrors")
     def admin_list_mirrors():
@@ -1176,8 +1198,8 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
         files = []
         if exports_dir.is_dir():
             for entry in exports_dir.iterdir():
-                if not entry.is_file():
-                    continue
+                if not entry.is_file() or entry.name.startswith("."):
+                    continue  # dotfiles are exports still being written
                 st = entry.stat()
                 files.append(
                     {
@@ -1189,59 +1211,99 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
         files.sort(key=lambda f: f["modifiedAt"] or "", reverse=True)
         return {"files": files}
 
-    @app.post("/api/admin/exports/snapshot")
+    # snapshots and dce exports run in a background thread; the ui polls /api/admin/jobs
+    jobs: dict[str, dict[str, Any]] = {}
+    jobs_lock = threading.Lock()
+
+    def running_job(gid: int, kind: str | None = None) -> dict[str, Any] | None:
+        with jobs_lock:
+            return next((j for j in jobs.values() if j["state"] == "running" and j["guildId"] == str(gid)
+                         and (kind is None or j["kind"] == kind)), None)
+
+    def start_job(kind: str, gid: int, work) -> dict[str, Any]:
+        with lock:
+            row = conn.execute("select name from guilds where id = ?", (gid,)).fetchone()
+        if row is None:
+            raise HTTPException(404, "Guild not found")
+        if running_job(gid, kind):
+            raise HTTPException(409, f"a {kind} of this server is already being made")
+        job = {"id": os.urandom(6).hex(), "kind": kind, "guildId": str(gid), "guildName": row["name"],
+               "state": "running", "progress": 0.0, "message": "starting", "filename": None, "size": 0,
+               "error": None, "startedAt": db.now(), "finishedAt": None}
+
+        def progress(fraction: float, text: str) -> None:
+            job["progress"], job["message"] = round(min(max(fraction, 0.0), 1.0), 4), text
+
+        def run() -> None:
+            try:
+                path = Path(work(progress))
+                job.update(state="done", progress=1.0, message="done", filename=path.name,
+                           size=path.stat().st_size if path.is_file() else 0)
+            except Exception as exc:  # shown in the ui; the thread must not die silently
+                job.update(state="failed", error=str(exc) or type(exc).__name__)
+            finally:
+                job["finishedAt"] = db.now()
+
+        with jobs_lock:
+            jobs[job["id"]] = job
+            for old in sorted((j for j in jobs.values() if j["state"] != "running"),
+                              key=lambda j: j["startedAt"])[:-20]:
+                jobs.pop(old["id"], None)  # keep the last 20 finished
+        threading.Thread(target=run, name=f"{kind}-{gid}", daemon=True).start()
+        return job
+
+    def export_guild_id(body) -> int:
+        raw_gid = body.guildId or body.guild_id
+        if not raw_gid:
+            raise HTTPException(400, "guildId is required")
+        return _parse_id(raw_gid, "guildId")
+
+    @app.get("/api/admin/jobs")
+    def admin_list_jobs():
+        with jobs_lock:
+            items = sorted(jobs.values(), key=lambda j: j["startedAt"], reverse=True)
+            return {"jobs": [dict(j) for j in items]}
+
+    @app.post("/api/admin/exports/snapshot", status_code=202)
     def admin_create_snapshot(body: ExportGuildBody):
         require_writable()
-        raw_gid = body.guildId or body.guild_id
-        if not raw_gid:
-            raise HTTPException(400, "guildId is required")
-        gid = _parse_id(raw_gid, "guildId")
-        with lock:
-            if not conn.execute("select 1 from guilds where id = ?", (gid,)).fetchone():
-                raise HTTPException(404, "Guild not found")
-
-        try:
-            from . import exports as archicord_exports
-        except ImportError as exc:
-            raise HTTPException(501, f"Exports module not available: {exc}")
+        gid = export_guild_id(body)
+        from . import exports as archicord_exports
 
         exports_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-        out_path = exports_dir / f"snapshot-{gid}-{stamp}.zip"
-        result = archicord_exports.snapshot(data_path, gid, out_path)
-        final_path = Path(result) if isinstance(result, (str, Path)) and Path(result).is_file() else out_path
-        size = final_path.stat().st_size if final_path.is_file() else 0
-        return {"ok": True, "filename": final_path.name, "size": size}
+        final = exports_dir / f"snapshot-{gid}-{stamp}.zip"
 
-    @app.post("/api/admin/exports/dce")
+        def work(progress):
+            # written under a hidden name so the file list never shows a half-made zip
+            part = exports_dir / f".{final.name}.part"
+            try:
+                archicord_exports.snapshot(data_path, gid, part, progress)
+                os.replace(part, final)
+            finally:
+                part.unlink(missing_ok=True)
+            return final
+
+        return {"ok": True, "job": start_job("snapshot", gid, work)}
+
+    @app.post("/api/admin/exports/dce", status_code=202)
     def admin_create_dce_export(body: ExportGuildBody):
         require_writable()
-        raw_gid = body.guildId or body.guild_id
-        if not raw_gid:
-            raise HTTPException(400, "guildId is required")
-        gid = _parse_id(raw_gid, "guildId")
-        with lock:
-            if not conn.execute("select 1 from guilds where id = ?", (gid,)).fetchone():
-                raise HTTPException(404, "Guild not found")
-
-        try:
-            from . import exports as archicord_exports
-        except ImportError as exc:
-            raise HTTPException(501, f"Exports module not available: {exc}")
+        gid = export_guild_id(body)
+        from . import exports as archicord_exports
 
         exports_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-        out_dir = exports_dir / f"dce-{gid}-{stamp}"
-        archicord_exports.export_dce(data_path, gid, out_dir)
 
-        if out_dir.is_dir():
-            zip_path = exports_dir / f"dce-{gid}-{stamp}.zip"
-            _zip_directory(out_dir, zip_path)
-            shutil.rmtree(out_dir)
-            return {"ok": True, "filename": zip_path.name, "size": zip_path.stat().st_size}
-        if out_dir.is_file():
-            return {"ok": True, "filename": out_dir.name, "size": out_dir.stat().st_size}
-        return {"ok": True, "filename": out_dir.name, "size": 0}
+        def work(progress):
+            staging = exports_dir / f".dce-{gid}-{stamp}"
+            made = Path(archicord_exports.export_dce(data_path, gid, staging, zip=True, progress=progress))
+            final = exports_dir / f"dce-{gid}-{stamp}.zip"
+            os.replace(made, final)
+            shutil.rmtree(staging, ignore_errors=True)
+            return final
+
+        return {"ok": True, "job": start_job("dce", gid, work)}
 
     @app.get("/api/admin/exports/{filename}")
     def admin_download_export(filename: str):

@@ -10,3 +10,6 @@ services:
       - "8080:8080"
     volumes:
       - ./data:/data
+    environment:
+      # discord user ids allowed to use the bot's /mirror commands (also editable in admin -> settings)
+      ARCHICORD_ADMINS: ${ARCHICORD_ADMINS:-}

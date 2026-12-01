@@ -28,7 +28,8 @@ there is no login yet: keep it on a trusted network or behind a reverse proxy wi
 ### browsing a snapshot
 
 `admin -> snapshots` (or `archicord export <guild-id>`) writes `<guild>.zip` with the database
-and every file that server uses. to look at it anywhere:
+and every file that server uses. in the admin panel it runs in the background with a progress
+bar; removing a server waits for its snapshot unless you confirm. to look at it anywhere:
 
 ```
 mkdir archive && cd archive && unzip ../<guild>.zip
@@ -99,6 +100,10 @@ avatar. any account in the instance that can read the source is used to read it,
 posts. edits and deletions follow, replies are quoted. `/unmirror` and `/mirrors` manage them,
 so does `admin -> mirrors`. sources are checked every 60 s.
 
+the bot's commands work only for archicord admins: discord user ids listed in
+`admin -> settings` or in `ARCHICORD_ADMINS` (comma separated). until one is set nobody can
+use them, server administrators included.
+
 this shows the source server's messages to the destination server's members: make sure that
 is fine with the people involved.
 
@@ -113,11 +118,12 @@ archicord remove-guild <guild>        drop a server and the files only it used
 archicord gc                          delete files nothing points at
 ```
 
-the data directory is `ARCHICORD_DATA` (default `./data`) or `--data`.
+the data directory is `ARCHICORD_DATA` (default `./data`) or `--data`. `ARCHICORD_ADMINS`
+lists discord user ids allowed to use the bot's commands.
 
 ## settings
 
-`admin -> settings`: max file size (default 100 MiB), pages re-read for edits and deletions
+`admin -> settings`: admin user ids for the bot's commands, max file size (default 100 MiB), pages re-read for edits and deletions
 (default 1), mirror interval (60 s), delay between profile lookups (3 s), extra delay between
 history requests (default 0).
 

@@ -14,16 +14,17 @@ import json
 import logging
 import sqlite3
 
+import os
+import re
+
 import aiohttp
 
 from . import ingest
-from .db import now
+from .db import get_setting, now
 from .rest import API, BotApi, DiscordError
 
 log = logging.getLogger(__name__)
 
-MANAGE_WEBHOOKS = 1 << 29
-ADMINISTRATOR = 1 << 3
 EPHEMERAL = 64
 WEBHOOK_FILE_LIMIT = 10 * 1024 * 1024  # what a webhook may upload without server boosts
 
@@ -54,21 +55,31 @@ class Bridge:
         await self.bot.request("PUT", f"/applications/{me['id']}/commands", route="/applications/commands",
                                json=COMMANDS)
 
+    def admins(self) -> set[str]:
+        """Who may use the bot's commands: ids from ARCHICORD_ADMINS plus the admin panel
+        (settings.admin_user_ids). The only role for now is admin."""
+        raw = os.environ.get("ARCHICORD_ADMINS", "") + "," + (get_setting(self.conn, "admin_user_ids") or "")
+        return {p for p in re.split(r"[\s,;]+", raw) if p.isdigit()}
+
     async def on_interaction(self, i: dict) -> None:
         name = (i.get("data") or {}).get("name")
         opts = {o["name"]: o["value"] for o in (i.get("data") or {}).get("options") or []}
-        perms = int(((i.get("member") or {}).get("permissions")) or 0)
+        user_id = ((i.get("member") or {}).get("user") or i.get("user") or {}).get("id")
+        admins = self.admins()
         try:
-            if name in ("mirror", "unmirror") and not perms & (MANAGE_WEBHOOKS | ADMINISTRATOR):
-                text = "you need the manage webhooks permission"
+            if name not in ("mirror", "unmirror", "mirrors"):
+                return
+            if not admins:
+                text = ("no archicord admins are configured: add your discord user id in "
+                        "/admin -> settings (or ARCHICORD_ADMINS)")
+            elif str(user_id) not in admins:
+                text = "only archicord admins can use this"
             elif name == "mirror":
-                text = await self.add(int(opts["source"]), int(opts["dest"]), int(i["member"]["user"]["id"]))
+                text = await self.add(int(opts["source"]), int(opts["dest"]), int(user_id))
             elif name == "unmirror":
                 text = self.remove(int(opts["source"]), int(opts["dest"]))
-            elif name == "mirrors":
-                text = self.describe(int(i.get("guild_id") or 0))
             else:
-                return
+                text = self.describe(int(i.get("guild_id") or 0))
         except (ValueError, KeyError):
             text = "source must be a channel id"
         await self.bot.request("POST", f"/interactions/{i['id']}/{i['token']}/callback",

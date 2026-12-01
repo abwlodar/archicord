@@ -256,6 +256,22 @@ export interface AdminSettings {
   request_delay_s: number;
   report_channel_id: string; // discord id, too big for a js number
   report_interval_h: number;
+  admin_user_ids: string; // comma separated discord ids allowed to use the bot's commands
+}
+
+export interface Job {
+  id: string;
+  kind: 'snapshot' | 'dce';
+  guildId: string;
+  guildName: string;
+  state: 'running' | 'done' | 'failed';
+  progress: number; // 0..1
+  message: string;
+  filename: string | null;
+  size: number;
+  error: string | null;
+  startedAt: string;
+  finishedAt: string | null;
 }
 
 export interface AdminMirror {

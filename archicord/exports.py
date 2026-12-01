@@ -188,8 +188,10 @@ def _prune_snapshot_db(snap_path: Path, guild_id: int) -> tuple[dict, list[str],
         conn.close()
 
 
-def snapshot(data_dir: Path, guild_id: int, out_path: Path) -> Path:
-    """Write a portable .zip snapshot containing a single guild and its referenced blobs."""
+def snapshot(data_dir: Path, guild_id: int, out_path: Path, progress=None) -> Path:
+    """Write a portable .zip snapshot containing a single guild and its referenced blobs.
+    progress(fraction 0..1, text) is called along the way (writing files is most of it)."""
+    report = progress or (lambda fraction, text: None)
     data_dir = Path(data_dir)
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -202,10 +204,12 @@ def snapshot(data_dir: Path, guild_id: int, out_path: Path) -> Path:
             exists = src.execute("select 1 from guilds where id = ?", (guild_id,)).fetchone()
             if exists is None:
                 raise ValueError(f"guild {guild_id} not found")
+            report(0.02, "copying the database")
             src.execute("vacuum into ?", (str(tmp_db),))
         finally:
             src.close()
 
+        report(0.15, "removing other servers from the copy")
         meta, shas, schema_version = _prune_snapshot_db(tmp_db, guild_id)
         manifest = {
             "format": MANIFEST_FORMAT,
@@ -228,12 +232,20 @@ def snapshot(data_dir: Path, guild_id: int, out_path: Path) -> Path:
                     compress_type=zipfile.ZIP_DEFLATED,
                 )
                 # ZipFile.write streams from disk rather than buffering the file in memory.
+                report(0.2, "compressing the database")
                 zf.write(tmp_db, arcname=db.DB_NAME, compress_type=zipfile.ZIP_DEFLATED)
-                for sha in shas:
-                    blob_path = blob_store.path(sha)
-                    if blob_path.is_file():
+                paths = [(sha, blob_store.path(sha)) for sha in shas]
+                sizes = {sha: p.stat().st_size for sha, p in paths if p.is_file()}
+                total, done, last = sum(sizes.values()) or 1, 0, -1.0
+                for n, (sha, blob_path) in enumerate(paths, 1):
+                    if sha in sizes:
                         arcname = f"blobs/{sha[:2]}/{sha[2:4]}/{sha}"
                         zf.write(blob_path, arcname=arcname, compress_type=zipfile.ZIP_STORED)
+                        done += sizes[sha]
+                    fraction = 0.25 + 0.75 * done / total
+                    if fraction - last >= 0.005 or n == len(paths):
+                        report(fraction, f"files {n:,}/{len(paths):,}")
+                        last = fraction
             os.replace(tmp_zip, out_path)
         except BaseException:
             tmp_zip.unlink(missing_ok=True)
@@ -689,7 +701,8 @@ class _DceExporter:
                 f.write("\n  ")
             f.write(f'],\n  "messageCount": {count}\n}}\n')
 
-    def run(self) -> None:
+    def run(self, progress=None) -> None:
+        report = progress or (lambda fraction, text: None)
         channel_ids_with_messages = [
             row[0]
             for row in self.conn.execute(
@@ -708,7 +721,9 @@ class _DceExporter:
             "name": self.guild["name"],
             "iconUrl": self.export_media(self.guild["icon_sha256"]),
         }
-        for cid in channel_ids_with_messages:
+        total = len(channel_ids_with_messages)
+        for n, cid in enumerate(channel_ids_with_messages):
+            report(0.9 * n / total, f"#{self.channels[cid]['name']} ({n + 1}/{total})")
             self._export_channel(self.channels[cid], guild_obj, exported_at)
 
 
@@ -734,7 +749,7 @@ def _zip_dce_dir(guild_dir: Path, zip_path: Path) -> Path:
     return zip_path
 
 
-def export_dce(data_dir: Path, guild_id: int, out_dir: Path, zip: bool = False) -> Path:
+def export_dce(data_dir: Path, guild_id: int, out_dir: Path, zip: bool = False, progress=None) -> Path:
     """Export one guild as DiscordChatExporter-compatible JSON plus deduplicated media.
 
     Writes one JSON file per channel or thread that has messages into
@@ -763,12 +778,14 @@ def export_dce(data_dir: Path, guild_id: int, out_dir: Path, zip: bool = False) 
             with tempfile.TemporaryDirectory(prefix=".archicord-dce-", dir=out_dir) as tmp_dir:
                 staging_dir = Path(tmp_dir) / folder_name
                 staging_dir.mkdir(parents=True, exist_ok=True)
-                _DceExporter(conn, blob_store, guild, staging_dir).run()
+                _DceExporter(conn, blob_store, guild, staging_dir).run(progress)
+                if progress:
+                    progress(0.92, "zipping")
                 return _zip_dce_dir(staging_dir, out_dir / f"{folder_name}.zip")
 
         guild_dir = out_dir / folder_name
         guild_dir.mkdir(parents=True, exist_ok=True)
-        _DceExporter(conn, blob_store, guild, guild_dir).run()
+        _DceExporter(conn, blob_store, guild, guild_dir).run(progress)
         return guild_dir
     finally:
         conn.close()

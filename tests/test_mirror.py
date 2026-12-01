@@ -117,7 +117,7 @@ def test_deleted_webhook_drops_mirror(env):
     assert env.execute("select count(*) from mirrors").fetchone()[0] == 0
 
 
-def test_mirror_command_needs_permission(env):
+def run_command(env, user_id, name="mirrors"):
     sent = []
 
     class Bot:
@@ -126,7 +126,19 @@ def test_mirror_command_needs_permission(env):
 
     bridge = Bridge(env, Session(), Bot(), readers=lambda: [])
     asyncio.run(bridge.on_interaction({"id": "1", "token": "t", "guild_id": "9", "data": {
-        "name": "mirror", "options": [{"name": "source", "value": str(SRC)}, {"name": "dest", "value": str(DEST)}]},
-        "member": {"permissions": "0", "user": {"id": "5"}}}))
-    assert "permission" in sent[0]["data"]["content"]
+        "name": name, "options": [{"name": "source", "value": str(SRC)}, {"name": "dest", "value": str(DEST)}]},
+        "member": {"permissions": str(1 << 3), "user": {"id": user_id}}}))
     assert sent[0]["data"]["flags"] == 64
+    return sent[0]["data"]["content"]
+
+
+def test_commands_need_an_instance_admin(env, monkeypatch):
+    monkeypatch.delenv("ARCHICORD_ADMINS", raising=False)
+    # a server administrator is not enough, and with no admins nobody can
+    assert "no archicord admins" in run_command(env, "5", "mirror")
+    db.set_setting(env, "admin_user_ids", "7,8")
+    for name in ("mirror", "unmirror", "mirrors"):
+        assert "only archicord admins" in run_command(env, "5", name)
+    assert "only archicord admins" not in run_command(env, "8")
+    monkeypatch.setenv("ARCHICORD_ADMINS", "5")
+    assert "only archicord admins" not in run_command(env, "5")
