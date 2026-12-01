@@ -3,8 +3,8 @@
 # keep it on a trusted network or behind a reverse proxy with auth.
 services:
   archicord:
-    build: .
-    image: archicord:local
+    image: ghcr.io/abwlodar/archicord:latest
+    # to build from source instead: replace the line above with `build: .`
     restart: unless-stopped
     ports:
       - "8080:8080"

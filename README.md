@@ -1,3 +1,15 @@
+<p align="center">
+  <img src=".github/banner.png" alt="archicord: self-hosted discord archive" width="100%">
+</p>
+
+<p align="center">
+  <a href="https://github.com/abwlodar/archicord/stargazers"><img src="https://img.shields.io/github/stars/abwlodar/archicord?style=flat&logo=github&label=star%20it%20on%20github" alt="star it on github"></a>
+  <a href="https://github.com/abwlodar/archicord/actions/workflows/docker.yml"><img src="https://github.com/abwlodar/archicord/actions/workflows/docker.yml/badge.svg" alt="build"></a>
+  <a href="https://github.com/abwlodar/archicord/pkgs/container/archicord"><img src="https://img.shields.io/badge/docker-ghcr.io%2Fabwlodar%2Farchicord-2496ED?logo=docker&logoColor=white" alt="docker image"></a>
+  <a href="https://abwlodar.github.io/archicord/"><img src="https://img.shields.io/badge/website-abwlodar.github.io%2Farchicord-5865F2" alt="website"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/abwlodar/archicord" alt="mit license"></a>
+</p>
+
 # archicord
 
 self-hosted discord archive in one small container.
@@ -20,6 +32,12 @@ cd archicord
 docker compose up -d
 ```
 
+or without the repo:
+
+```
+docker run -d -p 8080:8080 -v "$PWD/data":/data ghcr.io/abwlodar/archicord:latest
+```
+
 open http://localhost:8080/admin, add a bot token or a user account, tick the servers and
 channels to archive. browse at http://localhost:8080. everything lives in `./data`.
 
@@ -33,7 +51,7 @@ is ready; removing a server waits for its snapshot unless you confirm. to look a
 
 ```
 mkdir archive && cd archive && unzip ../<guild>.zip
-docker run --rm -p 8080:8080 -v "$PWD":/data:ro archicord:local archicord serve --readonly
+docker run --rm -p 8080:8080 -v "$PWD":/data:ro ghcr.io/abwlodar/archicord:latest archicord serve --readonly
 ```
 
 ## how it works
@@ -128,6 +146,17 @@ lists discord user ids allowed to use the bot's commands.
 `admin -> settings`: admin user ids for the bot's commands, max file size (default 100 MiB), pages re-read for edits and deletions
 (default 1), mirror interval (60 s), delay between profile lookups (3 s), extra delay between
 history requests (default 0).
+
+## releases
+
+images are built by github actions for amd64 and arm64:
+
+- `ghcr.io/abwlodar/archicord:latest`, `:0.1`, `:0.1.0`: releases (git tags `v*`)
+- `ghcr.io/abwlodar/archicord:main`: every commit on main, after the tests pass. for trying
+  things out, not for production
+
+to release: try `:main`, then `git tag v0.1.1 && git push --tags`. pin a version in
+production and bump it on purpose.
 
 ## development
 
