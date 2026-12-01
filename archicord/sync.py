@@ -374,6 +374,7 @@ class Syncer:
                                  "where status = 'pending' and url is not null limit 500").fetchall()
         await self.download([ingest.Download(r["url"], "attachment", r["id"], r["content_type"], r["size"])
                              for r in rows])
-        media = self.conn.execute("select distinct url from message_media "
-                                  "where sha256 is null and error is null limit 500").fetchall()
+        # 429 (rate limited) is worth another try, a dead link is not
+        media = self.conn.execute("select distinct url from message_media where sha256 is null "
+                                  "and (error is null or error like '429%') limit 500").fetchall()
         await self.download([ingest.Download(r["url"], "media", r["url"]) for r in media])
