@@ -27,11 +27,14 @@ log = logging.getLogger(__name__)
 
 EPHEMERAL = 64
 WEBHOOK_FILE_LIMIT = 10 * 1024 * 1024  # what a webhook may upload without server boosts
+MAX_BACKFILL = 1000
 
 COMMANDS = [
     {"name": "mirror", "description": "Copy messages of a channel (from any server archicord can read) into another",
      "options": [{"type": 3, "name": "source", "description": "source channel id", "required": True},
-                 {"type": 7, "name": "dest", "description": "destination channel", "required": True}]},
+                 {"type": 7, "name": "dest", "description": "destination channel", "required": True},
+                 {"type": 4, "name": "backfill", "description": "also copy this many earlier messages",
+                  "min_value": 1, "max_value": MAX_BACKFILL}]},
     {"name": "unmirror", "description": "Stop copying a channel",
      "options": [{"type": 3, "name": "source", "description": "source channel id", "required": True},
                  {"type": 7, "name": "dest", "description": "destination channel", "required": True}]},
@@ -40,6 +43,9 @@ COMMANDS = [
 
 
 class Bridge:
+    # discord lets webhooks post about 30 messages a minute per channel
+    post_delay = 2.0
+
     def __init__(self, conn: sqlite3.Connection, session: aiohttp.ClientSession, bot: BotApi,
                  readers: callable):
         """readers() -> list of apis (bot and user accounts) to try for reading a source."""
@@ -66,46 +72,69 @@ class Bridge:
         opts = {o["name"]: o["value"] for o in (i.get("data") or {}).get("options") or []}
         user_id = ((i.get("member") or {}).get("user") or i.get("user") or {}).get("id")
         admins = self.admins()
+        if name not in ("mirror", "unmirror", "mirrors"):
+            return
+        # answer "thinking..." first: discord drops interactions not answered within 3 s,
+        # and reading a source for a backfill can take longer
+        await self.bot.request("POST", f"/interactions/{i['id']}/{i['token']}/callback",
+                               route="/interactions/callback", json={"type": 5, "data": {"flags": EPHEMERAL}})
         try:
-            if name not in ("mirror", "unmirror", "mirrors"):
-                return
             if not admins:
                 text = ("no archicord admins are configured: add your discord user id in "
                         "/admin -> settings (or ARCHICORD_ADMINS)")
             elif str(user_id) not in admins:
                 text = "only archicord admins can use this"
             elif name == "mirror":
-                text = await self.add(int(opts["source"]), int(opts["dest"]), int(user_id))
+                text = await self.add(int(opts["source"]), int(opts["dest"]), int(user_id),
+                                      min(int(opts.get("backfill") or 0), MAX_BACKFILL))
             elif name == "unmirror":
                 text = self.remove(int(opts["source"]), int(opts["dest"]))
             else:
                 text = self.describe(int(i.get("guild_id") or 0))
         except (ValueError, KeyError):
             text = "source must be a channel id"
-        await self.bot.request("POST", f"/interactions/{i['id']}/{i['token']}/callback",
-                               route="/interactions/callback",
-                               json={"type": 4, "data": {"content": text, "flags": EPHEMERAL}})
+        await self.bot.request("PATCH", f"/webhooks/{i['application_id']}/{i['token']}/messages/@original",
+                               route="/webhooks/interaction", json={"content": text})
 
-    async def add(self, source: int, dest: int, by: int) -> str:
+    async def add(self, source: int, dest: int, by: int, backfill: int = 0) -> str:
+        """backfill: start that many messages back. on an existing mirror it moves the cursor
+        back; messages already copied are skipped."""
         if source == dest:
             return "source and destination are the same channel"
         reader = await self._reader(source)
         if reader is None:
             return f"no account in this archicord can read <#{source}>"
         newest = await reader.messages(source, limit=1)
-        try:
-            hook = await self.bot.request("POST", f"/channels/{dest}/webhooks", route="/channels/webhooks",
-                                          json={"name": "archicord mirror"})
-        except DiscordError:
-            return f"i cannot create webhooks in <#{dest}> (needs manage webhooks)"
+        cursor = int(newest[0]["id"]) if newest else None
+        before = None
+        while backfill > 0 and cursor:
+            page = await reader.messages(source, before=before, limit=min(backfill, 100))
+            if not page:
+                break
+            backfill -= len(page)
+            before = min(int(x["id"]) for x in page)
+            cursor = before - 1  # copying starts after the cursor
+        old = self.conn.execute("select webhook_id, webhook_token from mirrors where source_channel_id = ? "
+                                "and dest_channel_id = ?", (source, dest)).fetchone()
+        if old:  # keep the webhook: only it can edit and delete the copies it posted
+            hook = {"id": old[0], "token": old[1]}
+        else:
+            try:
+                hook = await self.bot.request("POST", f"/channels/{dest}/webhooks", route="/channels/webhooks",
+                                              json={"name": "archicord mirror"})
+            except DiscordError:
+                return f"i cannot create webhooks in <#{dest}> (needs manage webhooks)"
         with self.conn:
             self.conn.execute(
                 """insert into mirrors (source_channel_id, dest_channel_id, webhook_id, webhook_token, created_by,
                                         created_at, cursor_id) values (?, ?, ?, ?, ?, ?, ?)
                    on conflict (source_channel_id, dest_channel_id) do update set webhook_id = excluded.webhook_id,
-                       webhook_token = excluded.webhook_token""",
-                (source, dest, int(hook["id"]), hook["token"], by, now(), int(newest[0]["id"]) if newest else None))
-        return f"mirroring <#{source}> into <#{dest}>. new messages appear within a minute"
+                       webhook_token = excluded.webhook_token,
+                       cursor_id = case when ? then min(excluded.cursor_id, coalesce(mirrors.cursor_id, excluded.cursor_id))
+                                   else mirrors.cursor_id end""",
+                (source, dest, int(hook["id"]), hook["token"], by, now(), cursor, before is not None))
+        extra = " and earlier messages (one every 2 s)" if before else ""
+        return f"mirroring <#{source}> into <#{dest}>. new messages{extra} appear within a minute"
 
     def remove(self, source: int, dest: int) -> str:
         with self.conn:
@@ -140,6 +169,7 @@ class Bridge:
         if reader is None:
             return
         cursor = m["cursor_id"]
+        copied = 0
         # new messages, oldest first
         while True:
             # no cursor = the source was empty when mirrored: everything is new
@@ -149,10 +179,17 @@ class Bridge:
             for msg in sorted(page, key=lambda x: int(x["id"])):
                 if msg.get("webhook_id") and int(msg["webhook_id"]) == m["webhook_id"]:
                     continue  # our own copy (source == another mirror's dest): never loop
-                await self._post(m, msg)
+                if not self.conn.execute("select 1 from mirror_map where mirror_id = ? and source_message_id = ?",
+                                         (m["id"], int(msg["id"]))).fetchone():  # a backfill re-reads copies
+                    if copied:
+                        await asyncio.sleep(self.post_delay)
+                    await self._post(m, msg)
+                    copied += 1
                 cursor = int(msg["id"])
                 with self.conn:
                     self.conn.execute("update mirrors set cursor_id = ? where id = ?", (cursor, m["id"]))
+        if copied:
+            log.info("mirror %s -> %s: copied %d", m["source_channel_id"], m["dest_channel_id"], copied)
         # edits and deletions among the newest messages
         page = await reader.messages(m["source_channel_id"])
         if not page:

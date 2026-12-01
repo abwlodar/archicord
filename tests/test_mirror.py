@@ -7,6 +7,7 @@ from archicord import db
 from archicord.mirror import Bridge
 
 SRC, DEST, HOOK = 111, 222, 999
+Bridge.post_delay = 0
 
 
 def msg(i, content=None, **kw):
@@ -23,6 +24,8 @@ class Reader:
 
     async def messages(self, channel_id, before=None, after=None, limit=100):
         ms = sorted(self.msgs, key=lambda m: int(m["id"]))
+        if before:
+            ms = [m for m in ms if int(m["id"]) < before]
         if after:
             ms = [m for m in ms if int(m["id"]) > after][:limit]
         else:
@@ -125,11 +128,11 @@ def run_command(env, user_id, name="mirrors"):
             sent.append(json)
 
     bridge = Bridge(env, Session(), Bot(), readers=lambda: [])
-    asyncio.run(bridge.on_interaction({"id": "1", "token": "t", "guild_id": "9", "data": {
+    asyncio.run(bridge.on_interaction({"id": "1", "token": "t", "application_id": "3", "guild_id": "9", "data": {
         "name": name, "options": [{"name": "source", "value": str(SRC)}, {"name": "dest", "value": str(DEST)}]},
         "member": {"permissions": str(1 << 3), "user": {"id": user_id}}}))
-    assert sent[0]["data"]["flags"] == 64
-    return sent[0]["data"]["content"]
+    assert sent[0] == {"type": 5, "data": {"flags": 64}}  # deferred, only the caller sees it
+    return sent[-1]["content"]
 
 
 def test_commands_need_an_instance_admin(env, monkeypatch):
@@ -142,3 +145,26 @@ def test_commands_need_an_instance_admin(env, monkeypatch):
     assert "only archicord admins" not in run_command(env, "8")
     monkeypatch.setenv("ARCHICORD_ADMINS", "5")
     assert "only archicord admins" not in run_command(env, "5")
+
+
+def test_backfill_copies_earlier_messages_once(env):
+    reader = Reader([msg(i) for i in range(10)])
+    session = Session()
+
+    class Bot:
+        async def request(self, method, path, route=None, json=None, **kw):
+            return {"id": "1", "token": "x"}
+
+    bridge = Bridge(env, session, Bot(), readers=lambda: [reader])
+    env.execute("update mirrors set cursor_id = 1009")  # mirror made when m9 was the newest
+    asyncio.run(bridge.run_once())
+    assert session.posts == []
+    text = asyncio.run(bridge.add(SRC, DEST, 5, backfill=3))
+    assert "earlier" in text
+    asyncio.run(bridge.run_once())
+    assert [p["content"] for p in session.posts] == ["m7", "m8", "m9"]
+    # same webhook kept, so earlier copies stay editable
+    assert env.execute("select webhook_id from mirrors").fetchone()[0] == HOOK
+    asyncio.run(bridge.add(SRC, DEST, 5, backfill=5))  # overlaps: m7..m9 are not posted again
+    asyncio.run(bridge.run_once())
+    assert [p["content"] for p in session.posts][3:] == ["m5", "m6"]

@@ -97,7 +97,9 @@ password changes, so close the tab instead of logging out.
 with a bot in the instance, `/mirror <source channel id> <destination channel>` copies new
 messages from the source into the destination through a webhook, with the author's name and
 avatar. any account in the instance that can read the source is used to read it, the bot
-posts. edits and deletions follow, replies are quoted. `/unmirror` and `/mirrors` manage them,
+posts. `backfill:<n>` also copies the n messages before (up to 1000, one every 2 s, as fast as
+discord lets a webhook post); on an existing mirror it fills in what came before, skipping
+what was already copied. edits and deletions follow, replies are quoted. `/unmirror` and `/mirrors` manage them,
 so does `admin -> mirrors`. sources are checked every 60 s.
 
 the bot's commands work only for archicord admins: discord user ids listed in
