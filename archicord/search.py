@@ -245,6 +245,17 @@ def _embed(e: dict, i: int, files: dict[str, str]) -> dict[str, Any]:
     }
 
 
+def poll_json(p: dict) -> dict[str, Any]:
+    """Discord's poll json -> question, answers with their vote counts (ui and dce export)."""
+    counts = {c["id"]: c.get("count") or 0 for c in (p.get("results") or {}).get("answer_counts") or []}
+    answers = [{"text": (a.get("poll_media") or {}).get("text") or "",
+                "emoji": ((a.get("poll_media") or {}).get("emoji") or {}).get("name"),
+                "count": counts.get(a.get("answer_id"), 0)} for a in p.get("answers") or []]
+    return {"question": (p.get("question") or {}).get("text") or "", "answers": answers,
+            "total": sum(a["count"] for a in answers), "expiry": p.get("expiry"),
+            "finalized": bool((p.get("results") or {}).get("is_finalized"))}
+
+
 _EMOJI_FILE_RE = re.compile(r"/emojis/(\d+)\.")
 
 
@@ -279,14 +290,7 @@ def _extras(conn: sqlite3.Connection, msg_ids: list[int]) -> dict[int, dict[str,
             "emojis": {m.group(1): blob for url, blob in f.items() if (m := _EMOJI_FILE_RE.search(url))},
         }
         if r["poll"]:
-            p = json.loads(r["poll"])
-            counts = {c["id"]: c.get("count") or 0 for c in (p.get("results") or {}).get("answer_counts") or []}
-            answers = [{"text": (a.get("poll_media") or {}).get("text") or "",
-                        "emoji": ((a.get("poll_media") or {}).get("emoji") or {}).get("name"),
-                        "count": counts.get(a.get("answer_id"), 0)} for a in p.get("answers") or []]
-            item["poll"] = {"question": (p.get("question") or {}).get("text") or "", "answers": answers,
-                            "total": sum(a["count"] for a in answers), "expiry": p.get("expiry"),
-                            "finalized": bool((p.get("results") or {}).get("is_finalized"))}
+            item["poll"] = poll_json(json.loads(r["poll"]))
         if r["forwarded"]:
             fw = json.loads(r["forwarded"])
             item["forwarded"] = {"content": fw.get("content") or "", "timestamp": fw.get("timestamp"),

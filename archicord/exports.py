@@ -20,6 +20,8 @@ from pathlib import Path
 
 from . import blobs as blobs_mod
 from . import db
+from .ingest import CDN, emoji_url, sticker_url
+from .search import poll_json
 
 MANIFEST_NAME = "archicord.json"
 MANIFEST_FORMAT = "archicord"
@@ -87,6 +89,26 @@ _MENTION_RE = re.compile(r"<@!?(\d+)>")
 _INLINE_EMOJI_RE = re.compile(r"<(a?):([^:\s>]+):(\d+)>")
 _STREAM_CHUNK = 1 << 20  # 1 MiB
 _MESSAGE_BATCH = 1000
+STICKER_FORMATS = {1: "Png", 2: "Apng", 3: "Lottie", 4: "Gif"}
+
+
+def _col(row: sqlite3.Row, name: str):
+    """A column a later schema added: missing in an older archive."""
+    return row[name] if name in row.keys() else None
+
+
+def _merge_galleries(embeds: list[dict]) -> list[dict]:
+    """Like dce: a twitter post with several pictures arrives as one embed per picture
+    sharing the url; fold them into the first one's images."""
+    out: list[dict] = []
+    for e in embeds:
+        prev = out[-1] if out else None
+        if prev is not None and e.get("url") and e.get("url") == prev.get("url") and e.get("image") \
+                and not e.get("title") and not e.get("description"):
+            prev["_images"].append(e["image"])
+        else:
+            out.append({**e, "_images": [e["image"]] if e.get("image") else []})
+    return out
 
 
 def _collect_keep_users(conn: sqlite3.Connection, guild_id: int, is_dm: bool) -> set[int]:
@@ -453,6 +475,7 @@ class _DceExporter:
         self._formatted_users: dict[tuple[int, bool], dict] = {}
         self._blob_meta: dict[str, tuple[int | None, str | None]] = {}
         self._media_urls: dict[str, str | None] = {}
+        self.has_media = conn.execute("pragma user_version").fetchone()[0] >= 2  # message_media exists
 
     def _get_blob_meta(self, sha256: str) -> tuple[int | None, str | None]:
         if sha256 not in self._blob_meta:
@@ -490,7 +513,7 @@ class _DceExporter:
     def _get_user_row(self, user_id: int) -> sqlite3.Row | None:
         if user_id not in self._users:
             self._users[user_id] = self.conn.execute(
-                "select id, username, global_name, avatar_sha256, bot from users where id = ?",
+                "select * from users where id = ?",
                 (user_id,),
             ).fetchone()
         return self._users[user_id]
@@ -540,7 +563,8 @@ class _DceExporter:
         obj = {
             "id": str(user_id),
             "name": name,
-            "discriminator": "0000",
+            "discriminator": f"{int(d):04d}" if (d := _col(user, "discriminator") if user else None)
+                             and d.isdigit() else "0000",  # "0" since discord's new usernames
             "nickname": nickname,
             "color": user_color,
             "isBot": bool(user["bot"]) if user is not None else is_webhook,
@@ -561,6 +585,55 @@ class _DceExporter:
             if self._get_user_row(uid) is not None or uid in self.members:
                 result.append(self.format_user(uid))
         return result
+
+    def _file_url(self, url: str | None, files: dict[str, str]) -> str | None:
+        """A picture the archive stored is exported next to the json; otherwise its address."""
+        if not url:
+            return None
+        return self.export_media(files.get(url)) or url
+
+    def _with_emoji_images(self, emojis: list[dict], files: dict[str, str]) -> list[dict]:
+        for e in emojis:
+            if e["id"]:
+                e["imageUrl"] = self._file_url(emoji_url(e["id"], e["isAnimated"]), files)
+        return emojis
+
+    def _embed(self, e: dict, files: dict[str, str]) -> dict:
+        """Discord's embed json -> dce's shape (JsonMessageWriter.WriteEmbedAsync)."""
+        def picture(o: dict | None) -> dict | None:
+            if not o or not (o.get("url") or o.get("proxy_url")):
+                return None
+            stored = files.get(o.get("url")) or files.get(o.get("proxy_url"))
+            return {"url": self.export_media(stored) or o.get("proxy_url") or o.get("url"),
+                    "canonicalUrl": o.get("url"), "width": o.get("width"), "height": o.get("height")}
+
+        out: dict = {"title": e.get("title"), "url": e.get("url"), "timestamp": e.get("timestamp"),
+                     "description": e.get("description")}
+        if e.get("color") is not None:
+            out["color"] = f"#{int(e['color']) & 0xFFFFFF:06x}"
+        if author := e.get("author"):
+            out["author"] = {"name": author.get("name"), "url": author.get("url")}
+            if author.get("icon_url"):
+                out["author"]["iconUrl"] = author.get("proxy_icon_url") or author["icon_url"]
+                out["author"]["iconCanonicalUrl"] = author["icon_url"]
+        for key in ("thumbnail", "image", "video"):
+            if pic := picture(e.get(key)):
+                out[key] = pic
+        if footer := e.get("footer"):
+            out["footer"] = {"text": footer.get("text")}
+            if footer.get("icon_url"):
+                out["footer"]["iconUrl"] = footer.get("proxy_icon_url") or footer["icon_url"]
+                out["footer"]["iconCanonicalUrl"] = footer["icon_url"]
+        out["images"] = [pic for i in e.get("_images") or [] if (pic := picture(i))]
+        out["fields"] = [{"name": f.get("name") or "", "value": f.get("value") or "", "isInline": bool(f.get("inline"))}
+                         for f in e.get("fields") or []]
+        out["inlineEmojis"] = self._with_emoji_images(_extract_inline_emojis(e.get("description") or ""), files)
+        return out
+
+    def _stickers(self, stickers: list[dict], files: dict[str, str]) -> list[dict]:
+        return [{"id": str(st["id"]), "name": st.get("name") or "", "format": STICKER_FORMATS.get(st.get("format_type"), "Unknown"),
+                 "sourceUrl": self._file_url(sticker_url(st), files) or f"{CDN}/stickers/{st['id']}.json"}
+                for st in stickers]
 
     def _export_channel(self, ch: sqlite3.Row, guild_obj: dict, exported_at: str) -> None:
         parent = self.channels.get(ch["parent_id"]) if ch["parent_id"] is not None else None
@@ -594,9 +667,7 @@ class _DceExporter:
             last_id = -1
             while True:
                 batch = self.conn.execute(
-                    "select id, channel_id, author_id, content, created_at, edited_at, deleted_at, "
-                    "type, pinned, reply_to, webhook_id "
-                    "from messages where channel_id = ? and id > ? order by id asc limit ?",
+                    "select * from messages where channel_id = ? and id > ? order by id asc limit ?",
                     (ch["id"], last_id, _MESSAGE_BATCH),
                 ).fetchall()
                 if not batch:
@@ -621,6 +692,16 @@ class _DceExporter:
                 ):
                     reacts_by_msg.setdefault(react["message_id"], []).append(react)
 
+                # stored emoji, sticker and embed pictures of these messages: url -> blob
+                files_by_msg: dict[int, dict[str, str]] = {}
+                if self.has_media:
+                    for fm in self.conn.execute(
+                        f"select message_id, url, sha256 from message_media "
+                        f"where message_id in ({placeholders}) and sha256 is not null",
+                        msg_ids,
+                    ):
+                        files_by_msg.setdefault(fm["message_id"], {})[fm["url"]] = fm["sha256"]
+
                 reply_ids = sorted({m["reply_to"] for m in batch if m["reply_to"] is not None})
                 reply_channels: dict[int, int] = {}
                 if reply_ids:
@@ -633,13 +714,18 @@ class _DceExporter:
 
                 for m in batch:
                     content = m["content"] or ""
+                    files = files_by_msg.get(m["id"], {})
+                    forwarded = json.loads(_col(m, "forwarded") or "null")
+                    forwarded_ids = set(forwarded.get("attachment_ids") or []) if forwarded else set()
                     attachments_json = []
+                    forwarded_attachments = []
                     for att in atts_by_msg.get(m["id"], ()):
                         media_url = self.export_media(att["sha256"], att["filename"])
                         size = att["size"]
                         if size is None and att["sha256"]:
                             size, _ = self._get_blob_meta(att["sha256"])
-                        attachments_json.append({
+                        # a forward's files are stored with the forward; dce lists them under it
+                        (forwarded_attachments if str(att["id"]) in forwarded_ids else attachments_json).append({
                             "id": str(att["id"]),
                             "url": media_url if media_url is not None else (att["url"] or ""),
                             "fileName": att["filename"],
@@ -648,7 +734,7 @@ class _DceExporter:
 
                     reactions_json = [
                         {
-                            "emoji": _parse_reaction_emoji(r["emoji"]),
+                            "emoji": self._with_emoji_images([_parse_reaction_emoji(r["emoji"])], files)[0],
                             "count": r["count"],
                             "users": [],
                         }
@@ -660,25 +746,40 @@ class _DceExporter:
                         "type": MESSAGE_TYPES.get(m["type"], str(m["type"])),
                         "timestamp": m["created_at"],
                         "timestampEdited": m["edited_at"],
-                        "callEndedTimestamp": None,
+                        "callEndedTimestamp": _col(m, "call_ended_at"),
                         "isPinned": bool(m["pinned"]),
                         "content": content,
                         "author": self.format_user(m["author_id"], is_webhook=m["webhook_id"] is not None),
                         "attachments": attachments_json,
-                        "embeds": [],
-                        "stickers": [],
+                        "embeds": [self._embed(e, files) for e in _merge_galleries(json.loads(_col(m, "embeds") or "[]"))],
+                        "stickers": self._stickers(json.loads(_col(m, "stickers") or "[]"), files),
                         "reactions": reactions_json,
                         "mentions": self._format_mentions(content),
                     }
                     if m["reply_to"] is not None:
                         ref_channel_id = reply_channels.get(m["reply_to"], m["channel_id"])
                         msg_obj["reference"] = {
-                            "type": "Default",
+                            "type": "Forward" if forwarded else "Default",
                             "messageId": str(m["reply_to"]),
                             "channelId": str(ref_channel_id),
                             "guildId": None if self.guild["is_dm"] else str(self.guild["id"]),
                         }
-                    msg_obj["inlineEmojis"] = _extract_inline_emojis(content)
+                    if forwarded:
+                        msg_obj["forwardedMessage"] = {
+                            "timestamp": forwarded.get("timestamp"),
+                            "timestampEdited": forwarded.get("edited_timestamp"),
+                            "content": forwarded.get("content") or "",
+                            "attachments": forwarded_attachments,
+                            "embeds": [self._embed(e, files) for e in _merge_galleries(forwarded.get("embeds") or [])],
+                            "stickers": self._stickers(forwarded.get("stickers") or [], files),
+                        }
+                    if interaction := json.loads(_col(m, "interaction") or "null"):
+                        msg_obj["interaction"] = {"id": interaction.get("id") or "", "name": interaction.get("name") or "",
+                                                  "user": self.format_user(int(interaction["user_id"]))}
+                    msg_obj["inlineEmojis"] = self._with_emoji_images(_extract_inline_emojis(content), files)
+                    # archicord additions dce does not write: votes of a poll, deleted messages
+                    if poll := json.loads(_col(m, "poll") or "null"):
+                        msg_obj["poll"] = poll_json(poll)
                     if m["deleted_at"] is not None:
                         msg_obj["isDeleted"] = True
 

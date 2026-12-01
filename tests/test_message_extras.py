@@ -133,8 +133,52 @@ def test_schema_1_archive_upgrades_and_still_opens_read_only(tmp_path):
         msg = client.get("/api/channels/20/messages").json()["messages"][0]
         assert msg["content"] == "x" and msg["embeds"] == [] and msg["poll"] is None
 
-    conn = db.connect(old)  # writable: migrated to schema 2
-    assert conn.execute("pragma user_version").fetchone()[0] == db.SCHEMA_VERSION == 2
+    conn = db.connect(old)  # writable: migrated to the current schema
+    assert conn.execute("pragma user_version").fetchone()[0] == db.SCHEMA_VERSION
     assert conn.execute("select embeds from messages").fetchone()[0] is None
     conn.close()
     assert Path(old / db.DB_NAME).is_file()
+
+
+def test_dce_export_carries_embeds_stickers_forwards_interactions(tmp_path):
+    import json
+    from archicord import exports
+    conn = setup(tmp_path)
+    tweet = {"type": "rich", "url": "https://x.com/p/1", "description": "two pics <:wave:555>", "color": 0x1DA1F2,
+             "author": {"name": "someone", "icon_url": "https://pbs/a.png"},
+             "image": {"url": "https://pbs/1.jpg", "width": 10, "height": 10}}
+    downloads = save(
+        conn,
+        message(100, embeds=[tweet, {"url": "https://x.com/p/1", "image": {"url": "https://pbs/2.jpg"}}],
+                author={"id": "1", "username": "bot", "discriminator": "1234", "avatar": None},
+                sticker_items=[{"id": "700", "name": "cat", "format_type": 1}],
+                interaction_metadata={"id": "42", "name": "ping", "user": {"id": "2", "username": "alice"}},
+                call={"ended_timestamp": "2026-01-01T01:00:00Z"},
+                poll={"question": {"text": "q?"}, "answers": [{"answer_id": 1, "poll_media": {"text": "a"}}]}),
+        message(101, message_reference={"type": 1, "message_id": "50"}, attachments=[
+                    {"id": "900", "filename": "own.txt", "url": "https://cdn/own.txt", "size": 1}],
+                message_snapshots=[{"message": {"content": "fwd", "timestamp": "2025-12-31T10:00:00Z",
+                                                "attachments": [{"id": "901", "filename": "f.png",
+                                                                 "url": "https://cdn/f.png", "size": 1}]}}]),
+    )
+    sticker = next(d for d in downloads if "stickers" in d.url)
+    ingest.store_download(conn, sticker, BlobStore(tmp_path).put_bytes(conn, b"\x89PNG\r\n\x1a\n", "image/png"))
+    conn.close()
+
+    out = exports.export_dce(tmp_path, int(GUILD), tmp_path / "out")
+    doc = json.loads(next(Path(out).glob("gen*.json")).read_text(encoding="utf-8"))
+    m1, m2 = doc["messages"]
+    assert m1["author"]["discriminator"] == "1234"
+    assert m1["callEndedTimestamp"] == "2026-01-01T01:00:00.000Z"
+    (embed,) = m1["embeds"]  # the twitter gallery folded into one embed
+    assert embed["color"] == "#1da1f2" and embed["author"]["iconCanonicalUrl"] == "https://pbs/a.png"
+    assert [i["canonicalUrl"] for i in embed["images"]] == ["https://pbs/1.jpg", "https://pbs/2.jpg"]
+    assert embed["inlineEmojis"][0]["imageUrl"] == "https://cdn.discordapp.com/emojis/555.png"
+    (st,) = m1["stickers"]
+    assert st["format"] == "Png" and st["sourceUrl"].startswith("media/")
+    assert m1["interaction"]["id"] == "42" and m1["interaction"]["user"]["name"] == "alice"
+    assert m1["poll"]["question"] == "q?"
+    assert m2["reference"]["type"] == "Forward"
+    assert [a["fileName"] for a in m2["attachments"]] == ["own.txt"]
+    assert m2["forwardedMessage"]["content"] == "fwd"
+    assert [a["fileName"] for a in m2["forwardedMessage"]["attachments"]] == ["f.png"]
