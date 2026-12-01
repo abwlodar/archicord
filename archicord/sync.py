@@ -130,15 +130,19 @@ class Syncer:
         rows = self.selection()
         guilds = {(r["guild_id"], r["is_dm"]) for r in rows}
         for gid, is_dm in guilds:
-            await self.sync_structure(gid, bool(is_dm))
+            try:
+                await self.sync_structure(gid, bool(is_dm))
+            except (Forbidden, NotFound) as e:  # left the server or lost access: skip it
+                log.warning("structure of %s: %s", gid, e)
         for r in rows:
             channel = self.conn.execute("select type from channels where id = ?", (r["channel_id"],)).fetchone()
             if channel is None:
                 continue
             if channel["type"] in ingest.MESSAGEABLE:
                 await self.sync_channel(r["channel_id"], r["guild_id"])
-            for thread_id in await self.sync_threads(r["channel_id"], r["guild_id"]):
-                await self.sync_channel(thread_id, r["guild_id"])
+            if channel["type"] in ingest.THREAD_PARENTS:
+                for thread_id in await self.sync_threads(r["channel_id"], r["guild_id"]):
+                    await self.sync_channel(thread_id, r["guild_id"])
         await self.download_pending()
 
     async def sync_structure(self, gid: int, is_dm: bool) -> None:
@@ -170,14 +174,14 @@ class Syncer:
                 for t in await self.api.active_threads(gid):
                     if int(t.get("parent_id") or 0) == channel_id:
                         found[int(t["id"])] = t
-        except (Forbidden, NotFound):
+        except DiscordError:
             pass
         for private in (False, True):
             before = None
             while True:
                 try:
                     page = await self.api.archived_threads(channel_id, private, before)
-                except (Forbidden, NotFound):
+                except DiscordError:  # no access, or a channel type without threads
                     break
                 threads = page.get("threads") or []
                 for t in threads:

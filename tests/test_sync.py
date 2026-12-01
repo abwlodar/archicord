@@ -57,6 +57,8 @@ class FakeApi:
         return self.threads
 
     async def archived_threads(self, channel_id, private, before=None):
+        if channel_id not in (CHANNEL, FORUM):
+            raise DiscordError(400, "Cannot execute action on this channel type")
         if private:
             raise NotFound(404, "no")
         return {"threads": [], "has_more": False}

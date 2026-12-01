@@ -24,6 +24,8 @@ THREADS = {NEWS_THREAD, PUBLIC_THREAD, PRIVATE_THREAD}
 MESSAGEABLE = {TEXT, DM, VOICE, GROUP_DM, NEWS, STAGE} | THREADS
 # channels whose messages live in threads (forum posts)
 THREAD_ONLY = {FORUM, MEDIA}
+# channels that can have threads at all (voice chats and dms cannot: discord answers 400)
+THREAD_PARENTS = {TEXT, NEWS, FORUM, MEDIA}
 
 
 def snowflake_time(id_: int | str) -> str:
