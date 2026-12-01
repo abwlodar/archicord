@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>archicord: self-hosted discord archive</title>
+  <meta name="description" content="Self-hosted Discord archive in one small Docker container. Messages, threads, attachments deduplicated by SHA-256, edit and delete history, FTS5 search, mirrors, and portable snapshots.">
+  <link rel="canonical" href="https://abwlodar.github.io/archicord/">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://abwlodar.github.io/archicord/">
+  <meta property="og:title" content="archicord: self-hosted discord archive">
+  <meta property="og:description" content="Self-hosted Discord archive in one small Docker container. One SQLite file, content-addressed attachments, edit and deletion history, FTS5 search, and portable snapshots.">
+  <meta property="og:image" content="https://abwlodar.github.io/archicord/screens/banner.png">
+  <meta property="og:image:width" content="1600">
+  <meta property="og:image:height" content="800">
+
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="archicord: self-hosted discord archive">
+  <meta name="twitter:description" content="Self-hosted Discord archive in one small Docker container. One SQLite file, content-addressed attachments, edit and deletion history, and FTS5 search.">
+  <meta name="twitter:image" content="https://abwlodar.github.io/archicord/screens/banner.png">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top">
+        <svg class="brand-icon" width="22" height="22" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <rect width="32" height="32" rx="7" fill="currentColor" class="brand-icon-bg"/>
+          <rect x="6" y="7" width="20" height="5" rx="1.5" stroke="currentColor" stroke-width="2" class="brand-icon-fg"/>
+          <path d="M8 12v11.5A1.5 1.5 0 0 0 9.5 25h13a1.5 1.5 0 0 0 1.5-1.5V12" stroke="currentColor" stroke-width="2" stroke-linejoin="round" class="brand-icon-fg"/>
+          <line x1="12.5" y1="17" x2="19.5" y2="17" stroke="currentColor" stroke-width="2" stroke-linecap="round" class="brand-icon-fg"/>
+        </svg>
+        <span>archicord</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="#features">features</a>
+        <a href="#how-it-works">how it works</a>
+        <a href="#quick-start">quick start</a>
+        <a href="https://github.com/abwlodar/archicord" rel="noopener">github</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container">
+        <div class="hero-copy">
+          <h1>archicord</h1>
+          <p class="tagline">self-hosted discord archive in one small docker container.</p>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="https://github.com/abwlodar/archicord" rel="noopener">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M12 2C6.48 2 2 6.58 2 12.23c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49 0-.24-.01-.88-.01-1.73-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.05 1.53 1.05.9 1.57 2.35 1.12 2.92.85.09-.66.35-1.12.64-1.37-2.22-.26-4.56-1.14-4.56-5.06 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05a9.35 9.35 0 0 1 5 0c1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.93-2.34 4.8-4.57 5.05.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.22 10.22 0 0 0 22 12.23C22 6.58 17.52 2 12 2z"/>
+              </svg>
+              <span>View on GitHub</span>
+            </a>
+            <a class="btn btn-secondary" href="#quick-start">Quick start</a>
+          </div>
+          <p class="meta-line">python 3.12 &middot; sqlite fts5 &middot; fastapi &middot; react &middot; mit license</p>
+        </div>
+
+        <figure class="shot-frame hero-shot">
+          <img
+            src="screens/channel.png"
+            width="1280"
+            height="760"
+            alt="archicord channel browser showing archived messages, threads, attachments, edit history, and deleted messages"
+          >
+          <figcaption>channel browser: messages, threads, attachments, edit versions in grey, deleted messages kept in red.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>features</h2>
+          <p>built to keep discord history readable, searchable, and portable for years.</p>
+        </div>
+
+        <div class="feature-grid">
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <ellipse cx="12" cy="5.5" rx="8" ry="3"/>
+                <path d="M4 5.5v6.5c0 1.66 3.58 3 8 3s8-1.34 8-3V5.5"/>
+                <path d="M4 12v6.5c0 1.66 3.58 3 8 3s8-1.34 8-3V12"/>
+              </svg>
+            </div>
+            <h3>one sqlite file</h3>
+            <p>messages, threads, forum posts, attachments, members, roles, and dms live together in <code>archicord.db</code>.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="4" y="4" width="11" height="11" rx="2"/>
+                <path d="M9 19h8a2 2 0 0 0 2-2V9"/>
+              </svg>
+            </div>
+            <h3>stored once by hash</h3>
+            <p>every file is deduplicated by sha-256 content hash. the same image posted 1000 times takes space once on disk.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="4.5" rx="1.2"/>
+                <path d="M5 8.5v10A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5v-10"/>
+                <line x1="9.5" y1="13" x2="14.5" y2="13"/>
+              </svg>
+            </div>
+            <h3>portable snapshots</h3>
+            <p>no absolute paths in the database. move the data dir anywhere, or mount a <code>&lt;guild&gt;.zip</code> snapshot read-only.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="8.5"/>
+                <polyline points="12 7.5 12 12 15.2 13.8"/>
+              </svg>
+            </div>
+            <h3>nothing is lost</h3>
+            <p>deleted messages remain visible (<span class="tone-deleted">in red</span>). edited messages keep every previous version (<span class="tone-edited">in grey</span>).</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="7"/>
+                <line x1="20" y1="20" x2="16.1" y2="16.1"/>
+              </svg>
+            </div>
+            <h3>discord-like search</h3>
+            <p>sqlite fts5 browser with <code>from:</code> <code>in:</code> <code>has:</code> <code>mentions:</code> <code>before:</code> <code>after:</code> <code>during:</code> <code>author_type:</code> <code>pinned:</code> <code>is:deleted</code> <code>is:edited</code>, or regex.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 4v11"/>
+                <polyline points="7.5 10.5 12 15 16.5 10.5"/>
+                <path d="M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"/>
+              </svg>
+            </div>
+            <h3>dce-compatible json</h3>
+            <p>export any server as json and media compatible with DiscordChatExporter via <code>archicord export-dce</code>.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="9" cy="8.5" r="3.5"/>
+                <path d="M3 19.5c0-3 2.7-5 6-5s6 2 6 5"/>
+                <circle cx="17" cy="9.5" r="2.5"/>
+                <path d="M16.5 14.5c2.5.3 4.5 2 4.5 5"/>
+              </svg>
+            </div>
+            <h3>bot, user account, or both</h3>
+            <p>archive with a bot token, a user account (for servers without a bot, dms, and profiles), or run both together.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="16 4 20 8 16 12"/>
+                <line x1="4" y1="8" x2="20" y2="8"/>
+                <polyline points="8 20 4 16 8 12"/>
+                <line x1="20" y1="16" x2="4" y2="16"/>
+              </svg>
+            </div>
+            <h3>channel mirrors</h3>
+            <p><code>/mirror</code> copies a channel into another through a webhook, like a matrix bridge, with edits, deletions, replies, and backfill.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="4" y1="7" x2="20" y2="7"/>
+                <circle cx="9" cy="7" r="2" fill="var(--surface)"/>
+                <line x1="4" y1="12" x2="20" y2="12"/>
+                <circle cx="16" cy="12" r="2" fill="var(--surface)"/>
+                <line x1="4" y1="17" x2="20" y2="17"/>
+                <circle cx="11" cy="17" r="2" fill="var(--surface)"/>
+              </svg>
+            </div>
+            <h3>admin panel</h3>
+            <p>configure accounts, servers, background snapshots, mirrors, and sync settings directly at <code>/admin</code>.</p>
+          </article>
+        </div>
+
+        <div class="shot-pair">
+          <figure class="shot-frame">
+            <img
+              src="screens/search.png"
+              width="1280"
+              height="760"
+              loading="lazy"
+              alt="archicord search view with query filters and matching message results"
+            >
+            <figcaption>search: filter by author, channel, media, date range, edits, deletions, or regex.</figcaption>
+          </figure>
+          <figure class="shot-frame">
+            <img
+              src="screens/admin.png"
+              width="1280"
+              height="760"
+              loading="lazy"
+              alt="archicord admin panel for accounts, servers, snapshots, mirrors, and settings"
+            >
+            <figcaption>admin panel: manage accounts, selected channels, snapshots, mirrors, and settings.</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="how-it-works" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>how it works</h2>
+          <p>one process runs the web server and an independent sync loop per account (bot every 5 min, user account every 15 min, editable per account).</p>
+        </div>
+
+        <ol class="loop-steps">
+          <li class="loop-step">
+            <span class="step-num">01</span>
+            <h3>re-read newest page</h3>
+            <p>checks the latest page of each channel against stored history. changed text is saved as a new edit version; messages that disappeared are marked deleted within that window.</p>
+          </li>
+          <li class="loop-step">
+            <span class="step-num">02</span>
+            <h3>fetch newer</h3>
+            <p>pulls everything posted since the last pass, archiving active and archived threads and forum posts alongside regular channels.</p>
+          </li>
+          <li class="loop-step">
+            <span class="step-num">03</span>
+            <h3>walk back older</h3>
+            <p>paginates backwards until the start of the channel. progress is saved after every page, so a container restart resumes cleanly where it stopped.</p>
+          </li>
+        </ol>
+
+        <div class="architecture-grid">
+          <div class="architecture-notes">
+            <div class="note-item">
+              <h3>files by sha-256</h3>
+              <p>attachments are downloaded right away (discord cdn links expire after about a day) and saved once under <code>blobs/</code> by sha-256 hash. avatars and server icons are stored the same way, so identical files are never duplicated.</p>
+            </div>
+            <div class="note-item">
+              <h3>header-driven rate limits</h3>
+              <p>no fixed sleep between requests. archicord reads discord rate-limit headers, waits only when a bucket is empty, and retries automatically on 429 and 5xx responses.</p>
+            </div>
+          </div>
+
+          <div class="tree-card">
+            <div class="tree-label">data directory layout</div>
+            <pre class="tree-code"><code>data/
+├── archicord.db       sqlite: messages, users, channels, settings, accounts
+└── blobs/ab/cd/...    every file once, named by its sha-256 hash</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="quick-start" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>quick start</h2>
+          <p>clone the repository, start the container, then configure accounts and channels in the browser.</p>
+        </div>
+
+        <div class="code-stack">
+          <div class="code-panel">
+            <div class="code-bar">
+              <span>run with docker compose</span>
+              <button class="copy-btn" type="button" data-copy="git clone https://github.com/abwlodar/archicord && cd archicord && docker compose up -d" aria-label="Copy quick start command">Copy</button>
+            </div>
+            <pre><code>git clone https://github.com/abwlodar/archicord &amp;&amp; cd archicord &amp;&amp; docker compose up -d</code></pre>
+          </div>
+
+          <p class="quickstart-steps">
+            open <code>http://localhost:8080/admin</code>, add a bot token or user account, and tick the servers and channels to archive. browse the archive at <code>http://localhost:8080</code>. all data stays in <code>./data</code>.
+          </p>
+
+          <div class="secondary-snippets">
+            <div class="code-panel">
+              <div class="code-bar">
+                <span>or just the image</span>
+                <button class="copy-btn" type="button" data-copy="docker run -d -p 8080:8080 -v &quot;$PWD/data&quot;:/data ghcr.io/abwlodar/archicord:latest" aria-label="Copy docker run command">Copy</button>
+              </div>
+              <pre><code>docker run -d -p 8080:8080 -v "$PWD/data":/data ghcr.io/abwlodar/archicord:latest</code></pre>
+            </div>
+
+            <div class="code-panel">
+              <div class="code-bar">
+                <span>browse a snapshot read-only</span>
+                <button class="copy-btn" type="button" data-copy="mkdir archive && cd archive && unzip ../<guild>.zip&#10;docker run --rm -p 8080:8080 -v &quot;$PWD&quot;:/data:ro ghcr.io/abwlodar/archicord:latest archicord serve --readonly" aria-label="Copy read-only snapshot command">Copy</button>
+              </div>
+              <pre><code>mkdir archive &amp;&amp; cd archive &amp;&amp; unzip ../&lt;guild&gt;.zip
+docker run --rm -p 8080:8080 -v "$PWD":/data:ro ghcr.io/abwlodar/archicord:latest archicord serve --readonly</code></pre>
+            </div>
+          </div>
+
+          <p class="quiet-note">there is no login yet: run archicord on a trusted network or behind a reverse proxy with auth.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-compact" aria-labelledby="tos-heading">
+      <div class="container">
+        <aside class="warning-box">
+          <div class="warning-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10.3 3.9 2.4 17.6A1.8 1.8 0 0 0 4 20.3h16a1.8 1.8 0 0 0 1.6-2.7L13.7 3.9a1.9 1.9 0 0 0-3.4 0z"/>
+              <line x1="12" y1="9.5" x2="12" y2="14"/>
+              <circle cx="12" cy="17.2" r="0.8" fill="currentColor" stroke="none"/>
+            </svg>
+          </div>
+          <div class="warning-body">
+            <h2 id="tos-heading">note on user-account automation</h2>
+            <p>automating a discord user account violates discord's terms of service, and discord can permanently ban the account. if you archive with a user account instead of a bot token, use a dedicated account you can afford to lose, never your main one. you are responsible for what you archive and for the privacy of the people in it.</p>
+          </div>
+        </aside>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p>archicord &middot; mit license &middot; python 3.12, sqlite fts5, fastapi, react</p>
+      <a href="https://github.com/abwlodar/archicord" rel="noopener">github.com/abwlodar/archicord</a>
+    </div>
+  </footer>
+
+  <script src="script.js" defer></script>
+</body>
+</html>
