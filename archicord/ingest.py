@@ -168,11 +168,12 @@ def sticker_url(s: dict) -> str | None:
 
 
 def embed_media(e: dict) -> list[tuple[str, str | None]]:
-    """(url, content type) of an embed's pictures, plus the clip of a gif embed (tenor and the like)."""
-    out = [((e.get(k) or {}).get("proxy_url") or (e.get(k) or {}).get("url"), None) for k in ("image", "thumbnail")]
+    """(url, content type) of an embed's pictures, plus the clip of a gif embed (tenor and the like).
+    The original address: discord's image proxy answers 401 to anything but its own client."""
+    out = [((e.get(k) or {}).get("url") or (e.get(k) or {}).get("proxy_url"), None) for k in ("image", "thumbnail")]
     if e.get("type") == "gifv":
         video = e.get("video") or {}
-        out.append((video.get("proxy_url") or video.get("url"), "video/mp4"))
+        out.append((video.get("url") or video.get("proxy_url"), "video/mp4"))
     return [(url, ct) for url, ct in out if url and url.startswith("https://")]
 
 

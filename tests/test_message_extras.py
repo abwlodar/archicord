@@ -56,7 +56,7 @@ def test_everything_a_message_carries_is_kept_and_served(tmp_path):
     assert ("media", "https://cdn.discordapp.com/emojis/555.png") in kinds
     assert ("media", "https://cdn.discordapp.com/emojis/556.gif") in kinds
     assert ("media", "https://media.discordapp.net/stickers/700.png") in kinds
-    assert ("media", "https://images-ext-1.discordapp.net/i.png") in kinds
+    assert ("media", "https://example.com/i.png") in kinds  # the original: discord's proxy answers 401
     assert ("attachment", 901) in kinds  # the forwarded file is kept with the forward
     assert not any("701" in str(k) for _, k in kinds)  # lottie stickers are not images
 
