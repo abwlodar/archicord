@@ -1117,6 +1117,22 @@ function SettingsSection() {
               </p>
             </div>
 
+            <div>
+              <label className="block font-medium text-[#f2f3f5] mb-1">Archive report channel id</label>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={form.report_channel_id || ""}
+                placeholder="off"
+                onChange={(e) => setForm({ ...form, report_channel_id: e.target.value.replace(/\D/g, "") })}
+                className="w-56 h-9 px-3 rounded bg-[#1e1f22] text-[#dbdee1] outline-none focus:ring-1 focus:ring-[#5865f2]"
+              />
+              <p className="text-xs text-[#949ba4] mt-1">
+                The bot posts growth since the last report (messages, files, disk) every
+                {" "}{form.report_interval_h || 24} h. Empty = off.
+              </p>
+            </div>
+
             <div className="pt-2 border-t border-white/10">
               <button
                 type="button"

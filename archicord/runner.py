@@ -14,7 +14,7 @@ from pathlib import Path
 
 import aiohttp
 
-from . import db, ingest
+from . import db, ingest, report
 from .blobs import BlobStore
 from .mirror import Bridge, gateway
 from .rest import BotApi, DiscordError, http_chunks
@@ -157,7 +157,7 @@ class Runner:
             self.status(account_id, "error", error=str(e)[:500])
 
     async def mirrors(self) -> None:
-        """Mirrors need a bot to post; any account may read the source."""
+        """Mirrors and the daily report need a bot to post; any account may read a source."""
         bot = next((self.apis[a] for a in self.apis if getattr(self.apis[a], "kind", None) == "bot"), None)
         if bot is None:
             await asyncio.sleep(TICK)
@@ -171,6 +171,10 @@ class Runner:
                 log.warning("cannot register slash commands: %s", e)
             while bot in self.apis.values():
                 await bridge.run_once()
+                try:
+                    await report.post_if_due(self.conn, bot)
+                except DiscordError as e:
+                    log.warning("report not posted: %s", e)
                 await asyncio.sleep(setting(self.conn, "mirror_interval_s", 60))
         finally:
             commands.cancel()

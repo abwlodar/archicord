@@ -254,6 +254,8 @@ export interface AdminSettings {
   mirror_interval_s: number;
   profile_delay_s: number;
   request_delay_s: number;
+  report_channel_id: string; // discord id, too big for a js number
+  report_interval_h: number;
 }
 
 export interface AdminMirror {

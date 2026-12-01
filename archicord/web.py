@@ -33,6 +33,8 @@ SETTINGS_DEFAULTS: dict[str, int] = {
     "mirror_interval_s": 60,
     "profile_delay_s": 3,
     "request_delay_s": 0,
+    "report_channel_id": 0,
+    "report_interval_h": 24,
 }
 
 _SETTINGS_MIN: dict[str, int] = {
@@ -41,6 +43,8 @@ _SETTINGS_MIN: dict[str, int] = {
     "mirror_interval_s": 1,
     "profile_delay_s": 0,
     "request_delay_s": 0,
+    "report_channel_id": 0,
+    "report_interval_h": 1,
 }
 
 
@@ -98,17 +102,16 @@ def _serialize_account(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def _read_settings(conn: sqlite3.Connection) -> dict[str, int]:
-    out: dict[str, int] = {}
+def _read_settings(conn: sqlite3.Connection) -> dict[str, int | str]:
+    out: dict[str, int | str] = {}
     for key, default in SETTINGS_DEFAULTS.items():
         raw = db.get_setting(conn, key)
-        if raw is None:
-            out[key] = default
-            continue
         try:
-            out[key] = int(raw)
+            value = int(raw) if raw is not None else default
         except ValueError:
-            out[key] = default
+            value = default
+        # discord ids do not fit a js number: send them as strings ("" = unset)
+        out[key] = (str(value) if value else "") if key.endswith("_id") else value
     return out
 
 
@@ -1106,6 +1109,8 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
                 raise HTTPException(400, f"Unknown setting: {key}")
             if isinstance(raw, bool):
                 raise HTTPException(400, f"Invalid integer value for {key}")
+            if raw == "" and key.endswith("_id"):
+                raw = 0
             try:
                 val = int(raw)
             except (TypeError, ValueError):
