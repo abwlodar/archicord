@@ -301,7 +301,7 @@ def test_admin_accounts_guilds_settings_mirrors_and_exports(tmp_path):
 
         # Settings defaults + update
         s0 = client.get("/api/admin/settings").json()["settings"]
-        assert s0 == {"max_file_size": 104857600, "recheck_pages": 1, "mirror_interval_s": 60, "profile_delay_s": 3}
+        assert s0 == {"max_file_size": 104857600, "recheck_pages": 1, "mirror_interval_s": 60, "profile_delay_s": 3, "request_delay_s": 0}
         s1 = client.patch("/api/admin/settings", json={"recheck_pages": 3, "mirror_interval_s": 30}).json()["settings"]
         assert s1["recheck_pages"] == 3 and s1["mirror_interval_s"] == 30
         assert client.patch("/api/admin/settings", json={"unknown_key": 1}).status_code == 400
