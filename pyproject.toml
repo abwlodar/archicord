@@ -16,7 +16,7 @@ dependencies = [
 archicord = "archicord.__main__:main"
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "httpx>=0.27"]
 
 [tool.setuptools]
 packages = ["archicord"]

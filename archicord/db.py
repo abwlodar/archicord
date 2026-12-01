@@ -37,7 +37,9 @@ def _regexp(pattern: str, value: str | None) -> bool:
 def connect(data_dir: str | Path, readonly: bool = False) -> sqlite3.Connection:
     path = Path(data_dir) / DB_NAME
     if readonly:
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False)
+        # immutable: a mounted archive (read-only volume, often in wal mode) cannot get the
+        # -shm/-wal side files sqlite would otherwise create; nothing writes to it anyway
+        conn = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True, check_same_thread=False)
     else:
         Path(data_dir).mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(path, check_same_thread=False)
