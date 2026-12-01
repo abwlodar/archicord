@@ -887,6 +887,7 @@ function ExportsSection({ jobs, refreshJobs }: JobsProps) {
   };
 
   const deleteExport = async (filename: string) => {
+    if (!window.confirm(`Delete ${filename}? This cannot be undone.`)) return;
     setError(null);
     try {
       await api.del(`/api/admin/exports/${encodeURIComponent(filename)}`);
