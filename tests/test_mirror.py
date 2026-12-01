@@ -168,3 +168,35 @@ def test_backfill_copies_earlier_messages_once(env):
     asyncio.run(bridge.add(SRC, DEST, 5, backfill=5))  # overlaps: m7..m9 are not posted again
     asyncio.run(bridge.run_once())
     assert [p["content"] for p in session.posts][3:] == ["m5", "m6"]
+
+
+def test_skipped_file_note_keeps_content_under_2000(env):
+    from archicord.mirror import WEBHOOK_FILE_LIMIT
+    big = {"filename": "huge.zip", "size": WEBHOOK_FILE_LIMIT + 1, "url": "https://x"}
+    reader = Reader([msg(0), msg(1, "a" * 1995, attachments=[big])])
+    session = Session()
+    asyncio.run(Bridge(env, session, bot=None, readers=lambda: [reader]).run_once())
+    content = session.posts[0]["content"]
+    assert len(content) <= 2000 and content.endswith("[huge.zip: too large to mirror]")
+
+
+def test_failed_delete_is_retried_next_round(env):
+    reader = Reader([msg(0), msg(1)])
+    session = Session()
+    bridge = Bridge(env, session, bot=None, readers=lambda: [reader])
+    asyncio.run(bridge.run_once())
+    del reader.msgs[1]
+    session.delete = lambda url: Resp(429)
+    asyncio.run(bridge.run_once())
+    assert env.execute("select count(*) from mirror_map").fetchone()[0] == 1  # still mapped
+
+
+def test_describe_lists_mirrors_of_this_server(env):
+    from archicord import ingest
+    with env:
+        ingest.save_guild(env, {"id": "10", "name": "G", "owner_id": "1"})
+        ingest.save_channel(env, {"id": "333", "guild_id": "10", "name": "d", "type": ingest.TEXT})
+        env.execute("insert into mirrors (source_channel_id, dest_channel_id, created_at) values (444, 333, 'now')")
+    bridge = Bridge(env, Session(), bot=None, readers=lambda: [])
+    assert bridge.describe(10) == f"<#{SRC}> -> <#{DEST}>\n<#444> -> <#333>"  # DEST is not archived: listed
+    assert bridge.describe(99) == f"<#{SRC}> -> <#{DEST}>"

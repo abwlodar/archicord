@@ -1,4 +1,4 @@
-"""FastAPI web server for archicord v2: browser API, admin API, blob serving and SPA UI."""
+"""FastAPI web server for archicord: browser API, admin API, blob serving and SPA UI."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ import re
 import shutil
 import sqlite3
 import threading
-import zipfile
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,6 +23,21 @@ from .blobs import BlobStore
 from .search import blob_url, escape_like, hydrate_messages, role_hex
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_STATIC_EXT_RE = re.compile(r"\.[a-z0-9]{1,8}$", re.IGNORECASE)
+_INLINE_MEDIA_TYPES = frozenset({
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/avif",
+    "video/mp4",
+    "video/webm",
+    "video/quicktime",
+    "audio/mpeg",
+    "audio/ogg",
+    "audio/wav",
+    "audio/flac",
+})
 
 DEFAULT_INTERVAL_MIN = {"bot": 5, "user": 15}
 
@@ -48,11 +62,26 @@ _SETTINGS_MIN: dict[str, int] = {
 }
 
 
+def _sniff_image(path: Path) -> str:
+    """Older rows (server icons) were stored without a content type: tell images by their first bytes."""
+    with open(path, "rb") as f:
+        head = f.read(12)
+    if head.startswith(b"\x89PNG"):
+        return "image/png"
+    if head.startswith(b"GIF8"):
+        return "image/gif"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith(b"RIFF") and head[8:12] == b"WEBP":
+        return "image/webp"
+    return ""
+
+
 def _parse_id(value: str, label: str = "id") -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
+    val = db.parse_id(value)
+    if val is None:
         raise HTTPException(404, f"Invalid {label}")
+    return val
 
 
 def _nitro_label(premium_type: int | None) -> str | None:
@@ -125,17 +154,6 @@ def _read_settings(conn: sqlite3.Connection) -> dict[str, int | str]:
     return out
 
 
-def _zip_directory(src_dir: Path, zip_path: Path) -> None:
-    # Store already-compressed media without re-compressing; deflate JSON text.
-    with zipfile.ZipFile(zip_path, "w") as zf:
-        for file_path in sorted(src_dir.rglob("*")):
-            if not file_path.is_file():
-                continue
-            arcname = file_path.relative_to(src_dir)
-            comp = zipfile.ZIP_DEFLATED if file_path.suffix.lower() in (".json", ".txt", ".csv") else zipfile.ZIP_STORED
-            zf.write(file_path, arcname=arcname, compress_type=comp)
-
-
 class AddAccountBody(BaseModel):
     kind: str
     token: str
@@ -203,11 +221,23 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
             raise HTTPException(404, "Blob not found")
         with lock:
             row = conn.execute("select content_type from blobs where sha256 = ?", (sha256,)).fetchone()
-        media_type = (row["content_type"] if row and row["content_type"] else None) or "application/octet-stream"
+        mime = ((row["content_type"] if row else None) or "").split(";", 1)[0].strip().lower() or _sniff_image(path)
+        # same origin as the admin api: anything that could run script (html, svg) is only
+        # ever downloaded, never shown
+        headers = {
+            "Cache-Control": "public, max-age=31536000, immutable",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+            "X-Content-Type-Options": "nosniff",
+        }
+        if mime in _INLINE_MEDIA_TYPES:
+            media_type = mime
+        else:
+            media_type = "application/octet-stream"
+            headers["Content-Disposition"] = "attachment"
         return FileResponse(
             path,
             media_type=media_type,
-            headers={"Cache-Control": "public, max-age=31536000, immutable"},
+            headers=headers,
         )
 
     # ------------------------------------------------------------ Browser API
@@ -438,7 +468,9 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
 
             elif before is not None:
                 mid = _parse_id(before, "before")
-                anchor = conn.execute("select created_at, id from messages where id = ?", (mid,)).fetchone()
+                anchor = conn.execute(
+                    "select created_at, id from messages where channel_id = ? and id = ?", (cid, mid)
+                ).fetchone()
                 if not anchor:
                     rows = []
                 else:
@@ -454,7 +486,9 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
 
             elif after is not None:
                 mid = _parse_id(after, "after")
-                anchor = conn.execute("select created_at, id from messages where id = ?", (mid,)).fetchone()
+                anchor = conn.execute(
+                    "select created_at, id from messages where channel_id = ? and id = ?", (cid, mid)
+                ).fetchone()
                 if not anchor:
                     rows = []
                 else:
@@ -557,9 +591,9 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
                 "exists (select 1 from nick_history nh where nh.user_id = u.id and lower(nh.nick) like lower(?) escape '\\')",
             ]
             sub_params: list[Any] = [pat, pat, pat, pat, pat]
-            if qt.isdigit():
+            if (uid := db.parse_id(qt)) is not None:
                 clauses.insert(0, "u.id = ?")
-                sub_params.insert(0, int(qt))
+                sub_params.insert(0, uid)
             where.append("(" + " or ".join(clauses) + ")")
             params.extend(sub_params)
 
@@ -1122,7 +1156,7 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
         for key, raw in body.items():
             if key in TEXT_SETTINGS:
                 ids = [p for p in re.split(r"[\s,;]+", str(raw or "")) if p]
-                if not all(p.isdigit() for p in ids):
+                if not all(db.parse_id(p) is not None for p in ids):
                     raise HTTPException(400, f"{key} must be discord user ids separated by commas")
                 updates[key] = ",".join(dict.fromkeys(ids))
                 continue
@@ -1136,8 +1170,8 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
                 val = int(raw)
             except (TypeError, ValueError):
                 raise HTTPException(400, f"Invalid integer value for {key}")
-            if val < _SETTINGS_MIN[key]:
-                raise HTTPException(400, f"{key} must be >= {_SETTINGS_MIN[key]}")
+            if not _SETTINGS_MIN[key] <= val <= db.MAX_INT:
+                raise HTTPException(400, f"{key} must be between {_SETTINGS_MIN[key]} and {db.MAX_INT}")
             updates[key] = val
 
         with lock:
@@ -1343,6 +1377,8 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
                     return FileResponse(candidate)
             except ValueError:
                 pass
+        if full_path and _STATIC_EXT_RE.search(Path(full_path).name):
+            raise HTTPException(404)
         index = ui_dir / "index.html"
         if index.is_file():
             return FileResponse(index)

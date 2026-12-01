@@ -143,8 +143,12 @@ class Bridge:
         return "mirror removed" if cur.rowcount else "no such mirror"
 
     def describe(self, guild_id: int) -> str:
-        rows = self.conn.execute("select source_channel_id, dest_channel_id from mirrors").fetchall()
-        return "\n".join(f"<#{r[0]}> -> <#{r[1]}>" for r in rows) or "no mirrors"
+        # a destination that is not archived has no known server: list it rather than hide it
+        rows = self.conn.execute("select m.source_channel_id, m.dest_channel_id from mirrors m "
+                                 "left join channels c on c.id = m.dest_channel_id "
+                                 "where c.guild_id = ? or c.id is null order by m.id", (guild_id,)).fetchall()
+        text = "\n".join(f"<#{r[0]}> -> <#{r[1]}>" for r in rows) or "no mirrors"
+        return text if len(text) <= 2000 else text[:1999] + "…"
 
     async def _reader(self, channel_id: int):
         for api in self.readers():
@@ -161,7 +165,7 @@ class Bridge:
         for m in self.conn.execute("select * from mirrors").fetchall():
             try:
                 await self._copy(m)
-            except DiscordError as e:
+            except (DiscordError, aiohttp.ClientError, asyncio.TimeoutError) as e:
                 log.warning("mirror %s -> %s: %s", m["source_channel_id"], m["dest_channel_id"], e)
 
     async def _copy(self, m: sqlite3.Row) -> None:
@@ -201,26 +205,28 @@ class Bridge:
             src = current.get(row["source_message_id"])
             hook = f"{API}/webhooks/{m['webhook_id']}/{m['webhook_token']}/messages/{row['dest_message_id']}"
             if src is None:
-                async with self.session.delete(hook):
-                    pass
+                async with self.session.delete(hook) as r:
+                    if r.status >= 400 and r.status != 404:
+                        continue  # e.g. rate limited: try again next round
                 with self.conn:
                     self.conn.execute("delete from mirror_map where mirror_id = ? and source_message_id = ?",
                                       (m["id"], row["source_message_id"]))
             elif src.get("edited_timestamp") and src["edited_timestamp"] != row["edited_at"]:
-                async with self.session.patch(hook, json={"content": self._content(src)}):
-                    pass
+                async with self.session.patch(hook, json={"content": self._content(src)}) as r:
+                    if r.status >= 400:
+                        continue
                 with self.conn:
                     self.conn.execute("update mirror_map set edited_at = ? where mirror_id = ? and source_message_id = ?",
                                       (src["edited_timestamp"], m["id"], row["source_message_id"]))
 
-    def _content(self, msg: dict) -> str:
+    def _content(self, msg: dict, limit: int = 2000) -> str:
         text = msg.get("content") or ""
         ref = msg.get("referenced_message")
         if ref:
             quoted = (ref.get("content") or "").replace("\n", " ")[:100]
             who = ref["author"].get("global_name") or ref["author"]["username"]
             text = f"> **{who}**: {quoted}\n{text}"
-        return text[:2000]
+        return text[:limit]
 
     async def _post(self, m: sqlite3.Row, msg: dict) -> None:
         author = msg["author"]
@@ -237,7 +243,9 @@ class Bridge:
                     form.add_field(f"files[{n}]", await r.read(), filename=a["filename"],
                                    content_type=a.get("content_type") or "application/octet-stream")
         if skipped:
-            payload["content"] += "\n" + " ".join(f"[{name}: too large to mirror]" for name in skipped)
+            # discord rejects content over 2000 chars, and a rejected post would stall the mirror
+            note = " ".join(f"[{name}: too large to mirror]" for name in skipped)[:1000]
+            payload["content"] = (self._content(msg, 1999 - len(note)) + "\n" + note).strip()
         if not payload["content"].strip() and not msg.get("attachments"):
             return  # nothing to show (e.g. a sticker or embed-only message)
         form.add_field("payload_json", json.dumps(payload), content_type="application/json")

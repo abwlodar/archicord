@@ -427,3 +427,36 @@ def test_remove_guild_waits_for_running_snapshot(tmp_path, monkeypatch):
         failed = wait_job(client, job["id"])
         assert failed["state"] == "failed" and "vanished" in failed["error"]
         assert client.get("/api/admin/exports").json()["files"] == []
+
+
+def test_blob_headers_never_render_script(tmp_path):
+    conn = db.connect(tmp_path)
+    blobs = BlobStore(tmp_path)
+    png = blobs.put_bytes(conn, b"\x89PNG\r\n\x1a\n", "image/png")
+    svg = blobs.put_bytes(conn, b"<svg onload=alert(1)/>", "image/svg+xml")
+    html = blobs.put_bytes(conn, b"<script>alert(1)</script>", "text/html; charset=utf-8")
+    icon = blobs.put_bytes(conn, b"GIF89a....", None)  # old server icons have no content type
+    conn.close()
+    with TestClient(create_app(tmp_path)) as client:
+        r = client.get(f"/api/blob/{png}")
+        assert r.headers["content-type"] == "image/png" and "content-disposition" not in r.headers
+        assert client.get(f"/api/blob/{icon}").headers["content-type"] == "image/gif"
+        for sha in (svg, html):
+            r = client.get(f"/api/blob/{sha}")
+            assert r.headers["content-type"] == "application/octet-stream"
+            assert r.headers["content-disposition"] == "attachment"
+            assert r.headers["content-security-policy"] == "default-src 'none'; sandbox"
+
+
+def test_odd_ids_are_rejected_not_500(tmp_path):
+    db.connect(tmp_path).close()
+    huge = "9" * 30
+    with TestClient(create_app(tmp_path)) as client:
+        assert client.get("/api/guilds/²").status_code == 404
+        assert client.get(f"/api/guilds/{huge}").status_code == 404
+        assert client.get("/api/users", params={"q": "²"}).status_code == 200
+        assert client.get("/api/users", params={"q": huge}).status_code == 200
+        assert client.get("/api/search", params={"q": f"from:² from:{huge}"}).status_code == 200
+        assert client.patch("/api/admin/settings", json={"admin_user_ids": "²"}).status_code == 400
+        assert client.patch("/api/admin/settings", json={"max_file_size": int(huge)}).status_code == 400
+        assert client.get("/favicon.ico").status_code == 404
