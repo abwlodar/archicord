@@ -3,7 +3,7 @@ import { Hash, User, UsersRound, FileText, Download, ArrowDown } from 'lucide-re
 import { api, fmtBytes, fmtDateTime, fmtTime, initials } from '../api';
 import type { GuildDetail, MessageItem, MessagesResponse, ProfileClick } from '../types';
 import { SearchBar, SearchPanel } from './SearchPanel';
-import { Embeds, Forwarded, InteractionLine, Poll, Reaction, RichText, Stickers } from './MessageExtras';
+import { DownloadButton, Embeds, Forwarded, InteractionLine, Poll, Reaction, RichText, Stickers } from './MessageExtras';
 
 interface ChannelViewProps {
   guild: GuildDetail | null;
@@ -347,7 +347,7 @@ export default function ChannelView({
                             key={vi}
                             className="text-[15px] leading-[21px] text-[#949ba4] whitespace-pre-wrap break-words"
                           >
-                            <RichText text={v.content} emojis={m.emojis} />
+                            <RichText text={v.content} m={m} />
                           </div>
                         ))}
                       </div>
@@ -362,7 +362,7 @@ export default function ChannelView({
                           isDeleted ? 'text-[#c25b5b]' : 'text-[#dbdee1]'
                         }`}
                       >
-                        <RichText text={m.content} emojis={m.emojis} />
+                        <RichText text={m.content} m={m} />
                         {isEdited && (
                           <span className="text-[11px] text-[#949ba4] ml-1.5">(edited)</span>
                         )}
@@ -387,23 +387,28 @@ export default function ChannelView({
                               </div>
                             </div>
                           ) : att.isImage ? (
-                            <a key={att.id} href={att.url} target="_blank" rel="noreferrer" className="block">
-                              <img
-                                src={att.url}
-                                alt={att.description || att.filename}
-                                title={att.description || undefined}
-                                loading="lazy"
-                                className="max-w-full max-h-[360px] rounded-lg object-contain bg-[#2b2d31]"
-                              />
-                            </a>
+                            <div key={att.id} className="group relative max-w-full">
+                              <a href={att.url} target="_blank" rel="noreferrer" className="block">
+                                <img
+                                  src={att.url}
+                                  alt={att.description || att.filename}
+                                  title={att.description || undefined}
+                                  loading="lazy"
+                                  className="max-w-full max-h-[360px] rounded-lg object-contain bg-[#2b2d31]"
+                                />
+                              </a>
+                              <DownloadButton url={att.url} filename={att.filename} />
+                            </div>
                           ) : att.isVideo ? (
-                            <video
-                              key={att.id}
-                              src={att.url}
-                              controls
-                              preload="metadata"
-                              className="max-w-full max-h-[360px] rounded-lg bg-black"
-                            />
+                            <div key={att.id} className="group relative max-w-full">
+                              <video
+                                src={att.url}
+                                controls
+                                preload="metadata"
+                                className="max-w-full max-h-[360px] rounded-lg bg-black"
+                              />
+                              <DownloadButton url={att.url} filename={att.filename} />
+                            </div>
                           ) : att.isAudio ? (
                             <audio
                               key={att.id}
@@ -436,7 +441,7 @@ export default function ChannelView({
                     <Forwarded m={m} />
                     <Stickers m={m} />
                     <Poll m={m} />
-                    <Embeds embeds={m.embeds} />
+                    <Embeds embeds={m.embeds} m={m} />
 
                     {/* Reactions */}
                     {m.reactions.length > 0 && (

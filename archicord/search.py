@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import mimetypes
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -129,7 +130,8 @@ def hydrate_messages(
 
     att_by_msg: dict[int, list[dict[str, Any]]] = {}
     for a in atts:
-        ct = a["content_type"] or ""
+        # older attachments came without a type: tell it by the file name
+        ct = a["content_type"] or mimetypes.guess_type(a["filename"] or "")[0] or ""
         att_by_msg.setdefault(a["message_id"], []).append(
             {
                 "id": str(a["id"]),
@@ -179,6 +181,7 @@ def hydrate_messages(
             }
 
     extras = _extras(conn, msg_ids)
+    mentions = _mentions(conn, [r["content"] or "" for r in rows])
     out: list[dict[str, Any]] = []
     for r in rows:
         gid = msg_guild[r["id"]]
@@ -215,6 +218,7 @@ def hydrate_messages(
                 "forwarded": None,
                 "interaction": None,
                 "emojis": {},
+                "mentions": mentions,
                 **extras.get(r["id"], {}),
             }
         )
@@ -254,6 +258,30 @@ def poll_json(p: dict) -> dict[str, Any]:
     return {"question": (p.get("question") or {}).get("text") or "", "answers": answers,
             "total": sum(a["count"] for a in answers), "expiry": p.get("expiry"),
             "finalized": bool((p.get("results") or {}).get("is_finalized"))}
+
+
+_USER_MENTION_RE = re.compile(r"<@!?(\d+)>")
+_ROLE_MENTION_RE = re.compile(r"<@&(\d+)>")
+_CHANNEL_MENTION_RE = re.compile(r"<#(\d+)>")
+
+
+def _mentions(conn: sqlite3.Connection, texts: list[str]) -> dict[str, dict[str, Any]]:
+    """Names for the <@user>, <@&role> and <#channel> mentions in these texts (one lookup for the page)."""
+    text = "\n".join(texts)
+    out: dict[str, dict[str, Any]] = {"users": {}, "roles": {}, "channels": {}}
+    for key, regex, sql in (
+        ("users", _USER_MENTION_RE, "select id, coalesce(global_name, username) as name from users where id in ({})"),
+        ("roles", _ROLE_MENTION_RE, "select id, name, color from roles where id in ({})"),
+        ("channels", _CHANNEL_MENTION_RE, "select id, name from channels where id in ({})"),
+    ):
+        ids = [i for i in {parse_id(x) for x in regex.findall(text)} if i is not None]
+        if not ids:
+            continue
+        for row in conn.execute(sql.format(_placeholders(len(ids))), ids):
+            out[key][str(row["id"])] = (
+                {"name": row["name"], "color": role_hex(row["color"])} if key == "roles" else row["name"]
+            )
+    return out
 
 
 _EMOJI_FILE_RE = re.compile(r"/emojis/(\d+)\.")

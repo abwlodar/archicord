@@ -442,7 +442,7 @@ export function SearchPanel({ guildId, query, regex, onClose, onJump, onOpenProf
                       m.deletedAt ? 'text-[#c25b5b]' : 'text-[#dbdee1]'
                     }`}
                   >
-                    <RichText text={m.content} emojis={m.emojis} />
+                    <RichText text={m.content} m={m} inlineOnly />
                     {(m.editedTimestamp || m.versions.length > 0) && (
                       <span className="text-[11px] text-[#949ba4] ml-1">(edited)</span>
                     )}
