@@ -67,6 +67,7 @@ def main() -> None:
     m.add_argument("--dsn", required=True, help="postgresql://user:pass@host/db of archicord v1")
     m.add_argument("--attachments", type=Path, required=True)
     m.add_argument("--limit", type=int)
+    m.add_argument("--user-token-env", help="env var holding v1's SELF_TOKEN, keeps the selfbot selection")
     args = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -89,7 +90,8 @@ def main() -> None:
         print(f"removed {files} files, {freed / 1e6:.1f} MB")
     elif args.cmd == "migrate-v1":
         from .migrate_v1 import migrate
-        print(migrate(args.dsn, args.attachments, args.data, args.limit))
+        token = os.environ.get(args.user_token_env) if args.user_token_env else None
+        print(migrate(args.dsn, args.attachments, args.data, args.limit, user_token=token))
 
 
 if __name__ == "__main__":

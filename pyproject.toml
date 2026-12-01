@@ -17,6 +17,7 @@ archicord = "archicord.__main__:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+migrate = ["psycopg[binary]>=3.2"]  # one-time import from archicord v1
 
 [tool.setuptools]
 packages = ["archicord"]
