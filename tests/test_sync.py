@@ -1,0 +1,193 @@
+import asyncio
+
+import pytest
+
+from archicord import db
+from archicord.blobs import BlobStore
+from archicord.rest import DiscordError, NotFound
+from archicord.sync import Syncer
+
+GUILD, CHANNEL, FORUM = 1000, 2000, 3000
+
+
+def snowflake(n: int) -> int:
+    return (n + 1_000_000) << 22  # increasing ids, valid timestamps
+
+
+class FakeApi:
+    """Mimics discord's pagination: pages of up to 100, newest first."""
+    kind = "bot"
+
+    def __init__(self, count: int, fail_after_calls: int | None = None):
+        self.store = {CHANNEL: [self.msg(CHANNEL, i) for i in range(count)]}
+        self.threads = []
+        self.calls = 0
+        self.fail_after_calls = fail_after_calls
+
+    @staticmethod
+    def msg(channel, i, content=None, attachments=None):
+        return {"id": str(snowflake(i + channel)), "channel_id": str(channel),
+                "author": {"id": str(10 + i % 3), "username": f"user{i % 3}", "avatar": None},
+                "content": content or f"message {i}", "timestamp": None, "attachments": attachments or []}
+
+    async def guilds(self):
+        return [{"id": str(GUILD), "name": "demo", "icon": None}]
+
+    async def guild(self, gid):
+        return {"id": str(GUILD), "name": "demo", "owner_id": "10", "roles": [{"id": "1", "name": "@everyone"}]}
+
+    async def channels(self, gid):
+        return [{"id": str(CHANNEL), "guild_id": str(GUILD), "type": 0, "name": "general"},
+                {"id": str(FORUM), "guild_id": str(GUILD), "type": 15, "name": "forum"}]
+
+    async def messages(self, channel_id, before=None, after=None, limit=100):
+        self.calls += 1
+        if self.fail_after_calls and self.calls > self.fail_after_calls:
+            raise DiscordError(500, "boom")
+        msgs = sorted(self.store.get(channel_id, []), key=lambda m: int(m["id"]))
+        if before:
+            msgs = [m for m in msgs if int(m["id"]) < before][-limit:]
+        elif after:
+            msgs = [m for m in msgs if int(m["id"]) > after][:limit]
+        else:
+            msgs = msgs[-limit:]
+        return list(reversed(msgs))
+
+    async def active_threads(self, gid):
+        return self.threads
+
+    async def archived_threads(self, channel_id, private, before=None):
+        if private:
+            raise NotFound(404, "no")
+        return {"threads": [], "has_more": False}
+
+    async def private_channels(self):
+        return []
+
+    async def me(self):
+        return {"id": "10"}
+
+
+def files(fail_urls=()):
+    async def fetch(url):
+        if url in fail_urls:
+            raise DiscordError(404, "expired")
+        yield f"bytes of {url.split('/')[-1].split('?')[0]}".encode()
+    return fetch
+
+
+@pytest.fixture
+def env(tmp_path):
+    conn = db.connect(tmp_path)
+    with conn:
+        conn.execute("insert into accounts (id, kind, token) values (1, 'bot', 't')")
+    return conn, BlobStore(tmp_path)
+
+
+def select_all(conn):
+    with conn:
+        conn.execute("update account_guilds set messages = 1")
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def test_discover_and_full_backfill(env):
+    conn, blobs = env
+    api = FakeApi(250)
+    s = Syncer(conn, blobs, api, 1, files())
+    run(s.discover())
+    assert conn.execute("select count(*) from account_channels").fetchone()[0] == 2
+    select_all(conn)
+    run(s.run_once())
+    assert conn.execute("select count(*) from messages").fetchone()[0] == 250
+    state = conn.execute("select * from sync_state where channel_id = ?", (CHANNEL,)).fetchone()
+    assert state["complete"] == 1
+    # authors share default avatars: 3 users, avatars stored once each url
+    assert conn.execute("select count(*) from users where avatar_sha256 is not null").fetchone()[0] == 3
+
+
+def test_resume_after_interruption(env):
+    conn, blobs = env
+    api = FakeApi(450, fail_after_calls=2)  # dies after two pages
+    s = Syncer(conn, blobs, api, 1, files())
+    run(s.discover())
+    select_all(conn)
+    run(s.run_once())
+    assert conn.execute("select count(*) from messages").fetchone()[0] == 200
+    assert conn.execute("select complete, error from sync_state").fetchone()[0] == 0
+    api.fail_after_calls = None
+    api.calls = 0
+    run(s.run_once())
+    assert conn.execute("select count(*) from messages").fetchone()[0] == 450
+    assert api.calls <= 5  # resumed below the oldest stored, did not start over
+
+
+def test_new_messages_and_edits(env):
+    conn, blobs = env
+    api = FakeApi(120)
+    s = Syncer(conn, blobs, api, 1, files())
+    run(s.discover())
+    select_all(conn)
+    run(s.run_once())
+    api.store[CHANNEL] += [FakeApi.msg(CHANNEL, 120 + i) for i in range(150)]
+    run(s.run_once())
+    assert conn.execute("select count(*) from messages").fetchone()[0] == 270
+    latest = api.store[CHANNEL][-1]
+    latest["content"] = "edited text"
+    run(s.run_once())  # the newest page is re-read on every pass
+    versions = conn.execute("select content from message_versions").fetchall()
+    assert [v[0] for v in versions] == ["message 269"]
+    assert conn.execute("select content from messages where id = ?", (int(latest["id"]),)).fetchone()[0] == "edited text"
+
+
+def test_threads_are_archived_as_channels(env):
+    conn, blobs = env
+    api = FakeApi(5)
+    thread_id = 3100
+    api.threads = [{"id": str(thread_id), "guild_id": str(GUILD), "parent_id": str(FORUM), "type": 11,
+                    "name": "a forum post", "thread_metadata": {"archived": False}}]
+    api.store[thread_id] = [FakeApi.msg(thread_id, i) for i in range(3)]
+    s = Syncer(conn, blobs, api, 1, files())
+    run(s.discover())
+    select_all(conn)
+    run(s.run_once())
+    row = conn.execute("select parent_id, name from channels where id = ?", (thread_id,)).fetchone()
+    assert row["parent_id"] == FORUM and row["name"] == "a forum post"
+    assert conn.execute("select count(*) from messages where channel_id = ?", (thread_id,)).fetchone()[0] == 3
+
+
+def test_attachments_dedup_and_expired_links(env):
+    conn, blobs = env
+    api = FakeApi(0)
+    same = [{"id": str(500 + i), "filename": "cat.png", "url": f"https://cdn/x/{i}/cat.png?ex=1", "size": 10,
+             "content_type": "image/png"} for i in range(3)]
+    api.store[CHANNEL] = [FakeApi.msg(CHANNEL, i, attachments=[same[i]]) for i in range(3)]
+    expired = {"id": "600", "filename": "old.png", "url": "https://cdn/old.png", "size": 5}
+    api.store[CHANNEL].append(FakeApi.msg(CHANNEL, 3, attachments=[expired]))
+    # identical bytes behind three different signed urls
+    async def fetch(url):
+        if "old.png" in url:
+            raise DiscordError(404, "expired")
+        yield b"same cat picture" if "cat.png" in url else b"avatar"
+    s = Syncer(conn, blobs, api, 1, fetch)
+    run(s.discover())
+    select_all(conn)
+    run(s.run_once())
+    rows = conn.execute("select status, sha256 from attachments order by id").fetchall()
+    assert [r["status"] for r in rows] == ["done", "done", "done", "failed"]
+    assert len({r["sha256"] for r in rows[:3]}) == 1
+    assert conn.execute("select count(*) from blobs").fetchone()[0] == 2  # the cat + one avatar
+
+
+def test_oversized_attachment_skipped(env):
+    conn, blobs = env
+    api = FakeApi(0)
+    big = {"id": "700", "filename": "big.mp4", "url": "https://cdn/big.mp4", "size": 10 ** 9}
+    api.store[CHANNEL] = [FakeApi.msg(CHANNEL, 0, attachments=[big])]
+    s = Syncer(conn, blobs, api, 1, files(), max_file_size=1000)
+    run(s.discover())
+    select_all(conn)
+    run(s.run_once())
+    assert conn.execute("select status from attachments").fetchone()[0] == "skipped"

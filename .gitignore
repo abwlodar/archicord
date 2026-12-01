@@ -5,3 +5,4 @@ data/
 web/ui/node_modules/
 web/ui/dist/
 PLAN.md
+.pytest_cache/

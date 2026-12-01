@@ -5,7 +5,7 @@ description = "self-hosted discord archive in one small container"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = ["aiohttp>=3.9"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
