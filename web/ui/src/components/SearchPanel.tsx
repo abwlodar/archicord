@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { Search, SlidersHorizontal, X } from 'lucide-react';
 import { api, fmtDateTime, initials } from '../api';
 import type { MessageItem, ProfileClick, SearchResponse } from '../types';
+import { RichText } from './MessageExtras';
 
-const HAS_OPTIONS = ['link', 'embed', 'file', 'image', 'video', 'sound'] as const;
+const HAS_OPTIONS = ['link', 'embed', 'file', 'image', 'video', 'sound', 'sticker', 'poll', 'forward'] as const;
 const IS_OPTIONS = ['deleted', 'edited'] as const;
 
 interface SearchBarProps {
@@ -441,12 +442,13 @@ export function SearchPanel({ guildId, query, regex, onClose, onJump, onOpenProf
                       m.deletedAt ? 'text-[#c25b5b]' : 'text-[#dbdee1]'
                     }`}
                   >
-                    {m.content}
+                    <RichText text={m.content} emojis={m.emojis} />
                     {(m.editedTimestamp || m.versions.length > 0) && (
                       <span className="text-[11px] text-[#949ba4] ml-1">(edited)</span>
                     )}
                   </p>
                 )}
+                {extrasSummary(m) && <div className="text-xs text-[#949ba4] mt-1 truncate">{extrasSummary(m)}</div>}
                 {m.attachments.length > 0 && (
                   <div className="text-xs text-[#949ba4] mt-1">
                     {m.attachments.length} attachment{m.attachments.length > 1 ? 's' : ''}
@@ -465,4 +467,16 @@ export function SearchPanel({ guildId, query, regex, onClose, onJump, onOpenProf
       </div>
     </aside>
   );
+}
+
+/** One line for what a result carries besides text: forwards, polls, embeds, stickers. */
+function extrasSummary(m: MessageItem): string {
+  return [
+    m.forwarded && `forwarded: ${m.forwarded.content}`,
+    m.poll && `poll: ${m.poll.question}`,
+    ...m.embeds.map((e) => e.title || e.description),
+    ...m.stickers.map((st) => `sticker: ${st.name}`),
+  ]
+    .filter(Boolean)
+    .join(' · ');
 }

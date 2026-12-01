@@ -13,7 +13,8 @@ from .db import now
 
 
 def upsert_message(conn: sqlite3.Connection, m: dict) -> None:
-    """m: id, channel_id, author_id, content, created_at, edited_at, type, pinned, reply_to, webhook_id."""
+    """m: id, channel_id, author_id, content, created_at, edited_at, type, pinned, reply_to, webhook_id,
+    and optionally embeds, stickers, poll, forwarded, interaction (json text)."""
     old = conn.execute("select content, edited_at from messages where id = ?", (m["id"],)).fetchone()
     content = m.get("content") or ""
     if old is not None and old["content"] != content:
@@ -21,12 +22,14 @@ def upsert_message(conn: sqlite3.Connection, m: dict) -> None:
                      (m["id"], old["content"], old["edited_at"], now()))
     conn.execute(
         """insert into messages (id, channel_id, author_id, content, created_at, edited_at, type, pinned,
-                                 reply_to, webhook_id)
+                                 reply_to, webhook_id, embeds, stickers, poll, forwarded, interaction)
            values (:id, :channel_id, :author_id, :content, :created_at, :edited_at, :type, :pinned,
-                   :reply_to, :webhook_id)
+                   :reply_to, :webhook_id, :embeds, :stickers, :poll, :forwarded, :interaction)
            on conflict (id) do update set content = excluded.content, edited_at = excluded.edited_at,
-                                          pinned = excluded.pinned""",
-        {"type": 0, "pinned": 0, "reply_to": None, "webhook_id": None, "edited_at": None, **m, "content": content})
+               pinned = excluded.pinned, embeds = excluded.embeds, stickers = excluded.stickers,
+               poll = excluded.poll, forwarded = excluded.forwarded, interaction = excluded.interaction""",
+        {"type": 0, "pinned": 0, "reply_to": None, "webhook_id": None, "edited_at": None, "embeds": None,
+         "stickers": None, "poll": None, "forwarded": None, "interaction": None, **m, "content": content})
 
 
 def mark_deleted(conn: sqlite3.Connection, message_id: int, when: str | None = None) -> bool:

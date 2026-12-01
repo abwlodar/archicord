@@ -6,11 +6,35 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 DB_NAME = "archicord.db"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # each entry upgrades from version i to i+1; entry 0 creates the schema
 MIGRATIONS: list[str] = [
     (Path(__file__).with_name("schema.sql")).read_text(),
+    # 2: what a message carries besides text, and thread details
+    """
+    alter table messages add column embeds text;       -- json list, as discord sends it
+    alter table messages add column stickers text;     -- json [{id, name, format_type}]
+    alter table messages add column poll text;         -- json, with the vote counts
+    alter table messages add column forwarded text;    -- json: the forwarded message's content, embeds, time
+    alter table messages add column interaction text;  -- json {name, user_id}: who ran the bot's command
+    alter table attachments add column description text;   -- alt text
+    alter table attachments add column duration_secs real; -- voice messages
+    alter table channels add column owner_id integer;      -- who started the thread or forum post
+    alter table channels add column locked integer not null default 0;
+    alter table channels add column tags text;  -- forum: json [{id, name, emoji}], post: json [tag id]
+
+    -- custom emoji, sticker and embed images/videos of a message, stored like attachments.
+    -- per message (not per url) so removing a server takes them along and snapshots stay clean
+    create table message_media (
+        message_id integer not null references messages (id) on delete cascade,
+        url        text not null,
+        sha256     text,
+        error      text,
+        primary key (message_id, url)
+    );
+    create index message_media_url on message_media (url);
+    """,
 ]
 
 

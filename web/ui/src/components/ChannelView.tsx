@@ -3,6 +3,7 @@ import { Hash, User, UsersRound, FileText, Download, ArrowDown } from 'lucide-re
 import { api, fmtBytes, fmtDateTime, fmtTime, initials } from '../api';
 import type { GuildDetail, MessageItem, MessagesResponse, ProfileClick } from '../types';
 import { SearchBar, SearchPanel } from './SearchPanel';
+import { Embeds, Forwarded, InteractionLine, Poll, Reaction, RichText, Stickers } from './MessageExtras';
 
 interface ChannelViewProps {
   guild: GuildDetail | null;
@@ -346,11 +347,13 @@ export default function ChannelView({
                             key={vi}
                             className="text-[15px] leading-[21px] text-[#949ba4] whitespace-pre-wrap break-words"
                           >
-                            {v.content}
+                            <RichText text={v.content} emojis={m.emojis} />
                           </div>
                         ))}
                       </div>
                     )}
+
+                    {m.interaction && <InteractionLine interaction={m.interaction} />}
 
                     {/* Current content (maroon text only when deleted) */}
                     {m.content && (
@@ -359,7 +362,7 @@ export default function ChannelView({
                           isDeleted ? 'text-[#c25b5b]' : 'text-[#dbdee1]'
                         }`}
                       >
-                        {m.content}
+                        <RichText text={m.content} emojis={m.emojis} />
                         {isEdited && (
                           <span className="text-[11px] text-[#949ba4] ml-1.5">(edited)</span>
                         )}
@@ -387,7 +390,8 @@ export default function ChannelView({
                             <a key={att.id} href={att.url} target="_blank" rel="noreferrer" className="block">
                               <img
                                 src={att.url}
-                                alt={att.filename}
+                                alt={att.description || att.filename}
+                                title={att.description || undefined}
                                 loading="lazy"
                                 className="max-w-full max-h-[360px] rounded-lg object-contain bg-[#2b2d31]"
                               />
@@ -401,7 +405,14 @@ export default function ChannelView({
                               className="max-w-full max-h-[360px] rounded-lg bg-black"
                             />
                           ) : att.isAudio ? (
-                            <audio key={att.id} src={att.url} controls preload="metadata" className="max-w-full" />
+                            <audio
+                              key={att.id}
+                              src={att.url}
+                              controls
+                              preload="metadata"
+                              title={att.description || att.filename}
+                              className="max-w-full"
+                            />
                           ) : (
                             <a
                               key={att.id}
@@ -422,51 +433,10 @@ export default function ChannelView({
                       </div>
                     )}
 
-                    {/* Embeds */}
-                    {m.embeds.length > 0 && (
-                      <div className="mt-1.5 space-y-2 max-w-[520px]">
-                        {m.embeds.map((em) => (
-                          <div
-                            key={em.id}
-                            className="rounded bg-[#2b2d31] p-3 border-l-4 space-y-1 text-sm min-w-0"
-                            style={{ borderLeftColor: em.color || '#4e5058' }}
-                          >
-                            {em.authorName && (
-                              <div className="text-xs font-semibold text-[#f2f3f5]">{em.authorName}</div>
-                            )}
-                            {em.title &&
-                              (em.url ? (
-                                <a
-                                  href={em.url}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="block font-semibold text-[#00a8fc] hover:underline break-words"
-                                >
-                                  {em.title}
-                                </a>
-                              ) : (
-                                <div className="font-semibold text-[#f2f3f5] break-words">{em.title}</div>
-                              ))}
-                            {em.description && (
-                              <div className="text-[#dbdee1] whitespace-pre-wrap break-words text-[13px]">
-                                {em.description}
-                              </div>
-                            )}
-                            {em.imageUrl && (
-                              <img
-                                src={em.imageUrl}
-                                alt=""
-                                loading="lazy"
-                                className="max-w-full max-h-[280px] rounded mt-1.5"
-                              />
-                            )}
-                            {em.footerText && (
-                              <div className="text-[11px] text-[#949ba4] pt-1">{em.footerText}</div>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    )}
+                    <Forwarded m={m} />
+                    <Stickers m={m} />
+                    <Poll m={m} />
+                    <Embeds embeds={m.embeds} />
 
                     {/* Reactions */}
                     {m.reactions.length > 0 && (
@@ -476,7 +446,7 @@ export default function ChannelView({
                             key={i}
                             className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#2b2d31] border border-white/5 text-xs text-[#dbdee1]"
                           >
-                            <span>{emoteLabel(r.emote)}</span>
+                            <Reaction emote={r.emote} emojis={m.emojis} />
                             <span className="text-[#949ba4] font-medium">{r.count}</span>
                           </span>
                         ))}
@@ -521,10 +491,4 @@ export default function ChannelView({
       </div>
     </div>
   );
-}
-
-/** Custom emoji are stored as name:id or a:name:id; show them as :name: like discord does in text. */
-function emoteLabel(emote: string): string {
-  const parts = emote.split(':');
-  return parts.length >= 2 && /^\d+$/.test(parts[parts.length - 1]) ? `:${parts[parts.length - 2]}:` : emote;
 }

@@ -22,6 +22,7 @@ REFERENCES = [
     ("guilds", "icon_sha256"),
     ("channels", "icon_sha256"),
     ("accounts", "avatar_sha256"),
+    ("message_media", "sha256"),
 ]
 
 
