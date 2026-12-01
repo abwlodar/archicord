@@ -526,3 +526,21 @@ def test_missing_guild_raises(populated_archive, tmp_path):
         exports.snapshot(data_dir, 999999, tmp_path / "missing.zip")
     with pytest.raises(ValueError, match="not found"):
         exports.export_dce(data_dir, 999999, tmp_path / "missing_dce")
+
+
+def test_snapshot_drops_other_guilds_search_index(populated_archive, tmp_path):
+    """fts5 keeps deleted rows' tokens around; the snapshot must not carry them."""
+    data_dir = populated_archive["data_dir"]
+    conn = db.connect(data_dir)
+    with conn:
+        for i in range(3000):
+            store.upsert_message(conn, {
+                "id": 900000 + i, "channel_id": 2001, "author_id": 10,
+                "content": f"guild b chatter {i} " + "lorem ipsum dolor sit amet " * 20,
+                "created_at": "2026-01-01T00:00:00.000Z", "edited_at": None, "type": 0, "pinned": 0,
+                "reply_to": None, "webhook_id": None,
+            })
+    conn.close()
+    snap_path = exports.snapshot(data_dir, 100, tmp_path / "a.zip")
+    with zipfile.ZipFile(snap_path) as zf:
+        assert zf.getinfo(db.DB_NAME).file_size < 400_000

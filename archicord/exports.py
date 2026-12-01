@@ -162,6 +162,10 @@ def _prune_snapshot_db(snap_path: Path, guild_id: int) -> tuple[dict, list[str],
             ).fetchone():
                 conn.execute("delete from sqlite_sequence")
 
+        # fts5 keeps deleted rows' tokens until segments merge: without a rebuild the copy
+        # still carries the search index of every other server (most of the file)
+        with conn:
+            conn.execute("insert into messages_fts (messages_fts) values ('rebuild')")
         # Rollback journal mode ensures the exported DB opens on read-only mounts without -shm.
         conn.execute("pragma journal_mode = delete")
         # Reclaim freed pages so deleted tokens and other guilds' rows do not linger in the file.
