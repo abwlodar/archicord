@@ -2,15 +2,135 @@
 
 self-hosted discord archive in one small container.
 
-- messages, threads, forums, attachments, members and dms in one sqlite file
+- messages, threads, forum posts, attachments, members, roles and dms in one sqlite file
 - every file stored once, by content hash: the same image posted 1000 times is one file
-- no paths in the database: the data directory (or a `<guild>.zip` snapshot) works wherever you put it
-- discord-like browser with search (`from:` `in:` `has:` `mentions:` `before:` `after:` `during:` `author_type:` `pinned:`, regex)
+- no paths in the database: the data directory, or a `<guild>.zip` snapshot, works wherever you put it
+- nothing is lost: deleted messages stay (shown in red), edits keep every previous version
+- discord-like browser with search: `from:` `in:` `has:` `mentions:` `before:` `after:` `during:`
+  `author_type:` `pinned:` `is:deleted` `is:edited`, or a regex
 - json export compatible with [DiscordChatExporter](https://github.com/Tyrrrz/DiscordChatExporter)
-- archives through a bot token or a user account
+- archives through a bot token, a user account, or both
+- `/mirror` copies a channel into another one through a webhook, like a matrix bridge
 
-work in progress: this is the rewrite of
-[archicord-legacy](https://github.com/abwlodar/archicord-legacy). not usable yet.
+## running
+
+```
+git clone https://github.com/abwlodar/archicord
+cd archicord
+docker compose up -d
+```
+
+open http://localhost:8080/admin, add a bot token or a user account, tick the servers and
+channels to archive. browse at http://localhost:8080. everything lives in `./data`.
+
+there is no login yet: keep it on a trusted network or behind a reverse proxy with auth.
+
+### browsing a snapshot
+
+`admin -> snapshots` (or `archicord export <guild-id>`) writes `<guild>.zip` with the database
+and every file that server uses. to look at it anywhere:
+
+```
+mkdir archive && cd archive && unzip ../<guild>.zip
+docker run --rm -p 8080:8080 -v "$PWD":/data:ro archicord:local archicord serve --readonly
+```
+
+## how it works
+
+one process: a web server and a sync loop per account.
+
+- each account syncs on its own interval (bot every 5 min, user account every 15 min, editable
+  per account). a pass finds what the account can see, then for every selected channel:
+  1. re-reads the newest page: changed text is stored as an edit, a message that is gone is
+     marked deleted (only within that window: discord has no list of deleted messages)
+  2. fetches everything newer than what is stored
+  3. walks back through older history until the start of the channel
+  progress is saved after every page, so a restart resumes where it stopped
+- threads and forum posts (active and archived) are archived like channels
+- attachments are downloaded right away (discord links expire after about a day) and stored
+  under `blobs/` by sha-256; avatars and server icons too
+- rate limits are handled like DiscordChatExporter: no fixed delay, wait when discord's
+  headers say a bucket is empty, retry on 429 and 5xx
+- members and profiles (bio, nitro and since when) are collected for servers with `members`
+  ticked; profiles only with a user account, slowly (one every 3 s)
+
+```
+data/
+├── archicord.db     sqlite: messages, users, channels, settings, accounts
+└── blobs/ab/cd/…    every file once, named by its sha-256
+```
+
+## accounts
+
+### bot
+
+1. https://discord.com/developers/applications, new application, bot, copy the token
+2. enable the `server members` and `message content` privileged intents
+3. invite it with `bot` and `applications.commands` scopes and the `view channels`,
+   `read message history` permissions (`manage webhooks` and `send messages` where it should
+   post mirrors)
+
+### user account
+
+> **automating a user account violates discord's terms of service. discord can ban the
+> account, permanently. use a dedicated account you can afford to lose, never your main one.
+> you are responsible for what you archive and for the privacy of the people in it.**
+
+user accounts go through [discord.py-self](https://github.com/dolfies/discord.py-self), which
+talks to discord like the official client. they can archive servers that have no bot, dms and
+group dms, and read profiles.
+
+to get the token, log in at https://discord.com/app with that account, open the devtools
+console (f12) and paste:
+
+```js
+(w=webpackChunkdiscord_app).push([[Symbol()],{},o=>{try{Object.values(o.c).some(e=>e.exports?.setToken&&(w.t=e.exports.getToken()))}catch{}}]),w.t
+```
+
+the browser may ask you to type `allow pasting` first. the token gives full access to the
+account: treat it like a password. it stops working when that browser session logs out or the
+password changes, so close the tab instead of logging out.
+
+## mirrors
+
+with a bot in the instance, `/mirror <source channel id> <destination channel>` copies new
+messages from the source into the destination through a webhook, with the author's name and
+avatar. any account in the instance that can read the source is used to read it, the bot
+posts. edits and deletions follow, replies are quoted. `/unmirror` and `/mirrors` manage them,
+so does `admin -> mirrors`. sources are checked every 60 s.
+
+this shows the source server's messages to the destination server's members: make sure that
+is fine with the people involved.
+
+## command line
+
+```
+archicord serve [--readonly]          web ui + sync (default command of the image)
+archicord export <guild> [-o x.zip]   snapshot of one server
+archicord export-dce <guild> [-o dir] DiscordChatExporter json + media
+archicord import <x.zip>              unpack a snapshot into an empty data dir
+archicord remove-guild <guild>        drop a server and the files only it used
+archicord gc                          delete files nothing points at
+```
+
+the data directory is `ARCHICORD_DATA` (default `./data`) or `--data`.
+
+## settings
+
+`admin -> settings`: max file size (default 100 MiB), pages re-read for edits and deletions
+(default 1), mirror interval (60 s), delay between profile lookups (3 s), extra delay between
+history requests (default 0).
+
+## development
+
+```
+pip install -e '.[dev]'
+pytest
+cd web/ui && npm ci && npm run dev
+```
+
+python 3.12, sqlite (fts5 trigram for search), fastapi, aiohttp; react + vite + tailwind for
+the ui.
 
 ## license
 

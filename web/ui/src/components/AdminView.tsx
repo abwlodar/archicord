@@ -1101,6 +1101,22 @@ function SettingsSection() {
               <p className="text-xs text-[#949ba4] mt-1">Default: 3 seconds.</p>
             </div>
 
+            <div>
+              <label className="block font-medium text-[#f2f3f5] mb-1">
+                Extra delay between history requests (seconds)
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={form.request_delay_s}
+                onChange={(e) => setForm({ ...form, request_delay_s: Number(e.target.value) })}
+                className="w-56 h-9 px-3 rounded bg-[#1e1f22] text-[#dbdee1] outline-none focus:ring-1 focus:ring-[#5865f2]"
+              />
+              <p className="text-xs text-[#949ba4] mt-1">
+                Default: 0, like DiscordChatExporter. Discord&apos;s rate limit headers are always respected.
+              </p>
+            </div>
+
             <div className="pt-2 border-t border-white/10">
               <button
                 type="button"

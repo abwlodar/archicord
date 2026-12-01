@@ -32,6 +32,7 @@ SETTINGS_DEFAULTS: dict[str, int] = {
     "recheck_pages": 1,
     "mirror_interval_s": 60,
     "profile_delay_s": 3,
+    "request_delay_s": 0,
 }
 
 _SETTINGS_MIN: dict[str, int] = {
@@ -39,6 +40,7 @@ _SETTINGS_MIN: dict[str, int] = {
     "recheck_pages": 0,
     "mirror_interval_s": 1,
     "profile_delay_s": 0,
+    "request_delay_s": 0,
 }
 
 

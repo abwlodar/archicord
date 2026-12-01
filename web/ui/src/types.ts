@@ -253,6 +253,7 @@ export interface AdminSettings {
   recheck_pages: number;
   mirror_interval_s: number;
   profile_delay_s: number;
+  request_delay_s: number;
 }
 
 export interface AdminMirror {
