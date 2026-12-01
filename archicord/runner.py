@@ -128,7 +128,9 @@ class Runner:
                       lambda url: http_chunks(self.session, url),
                       max_file_size=int(setting(self.conn, "max_file_size", 100 * 1024 * 1024)),
                       recheck_pages=int(setting(self.conn, "recheck_pages", 1)),
-                      delay=1.0 if api.kind == "user" else 0.0,
+                      # no fixed delay between pages, like DiscordChatExporter: both clients
+                      # wait whenever discord's rate limit headers say so
+                      delay=setting(self.conn, "request_delay_s", 0),
                       on_progress=progress)
 
     async def sync_pass(self, account_id: int, api) -> None:

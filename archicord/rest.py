@@ -39,9 +39,13 @@ class BotApi:
         self._buckets: dict[str, float] = {}  # route -> unix time it may be used again
 
     async def request(self, method: str, path: str, *, route: str | None = None, json=None, **params):
+        """Rate limits handled like DiscordChatExporter: no fixed delay; when a bucket
+        is used up wait its reset time + 1 s (capped at 60 s); on 429 wait retry_after
+        + 1 s (8 tries); on 5xx back off 1, 2, 4, 8 s."""
         route = route or path
         query = {k: v for k, v in params.items() if v is not None}
-        for _ in range(5):
+        server_errors = 0
+        for _ in range(8):
             wait = self._buckets.get(route, 0) - time.monotonic()
             if wait > 0:
                 await asyncio.sleep(wait)
@@ -50,11 +54,16 @@ class BotApi:
                     headers={"Authorization": f"Bot {self.token}",
                              "User-Agent": "DiscordBot (https://github.com/abwlodar/archicord, 0.1)"}) as resp:
                 if resp.headers.get("X-RateLimit-Remaining") == "0":
-                    self._buckets[route] = time.monotonic() + float(resp.headers.get("X-RateLimit-Reset-After", 1))
+                    reset = float(resp.headers.get("X-RateLimit-Reset-After", 1)) + 1
+                    self._buckets[route] = time.monotonic() + min(reset, 60)
                 if resp.status == 429:
-                    retry = float((await resp.json()).get("retry_after", 1))
+                    retry = float((await resp.json()).get("retry_after", 1)) + 1
                     log.info("rate limited on %s, waiting %.1fs", route, retry)
                     await asyncio.sleep(retry)
+                    continue
+                if resp.status >= 500 and server_errors < 4:
+                    await asyncio.sleep(2 ** server_errors)
+                    server_errors += 1
                     continue
                 if resp.status == 403:
                     raise Forbidden(403, await resp.text())
