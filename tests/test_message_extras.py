@@ -182,3 +182,19 @@ def test_dce_export_carries_embeds_stickers_forwards_interactions(tmp_path):
     assert [a["fileName"] for a in m2["attachments"]] == ["own.txt"]
     assert m2["forwardedMessage"]["content"] == "fwd"
     assert [a["fileName"] for a in m2["forwardedMessage"]["attachments"]] == ["f.png"]
+
+
+def test_untyped_old_images_and_mention_names(tmp_path):
+    conn = setup(tmp_path)
+    with conn:
+        conn.execute("insert into roles (id, guild_id, name, color) values (5, 10, 'mods', 16711680)")
+    save(conn, message(100, content="hi <@2> <@&5> <#20>",
+                       mentions=[{"id": "2", "username": "alice", "global_name": "Alice"}],
+                       attachments=[{"id": "900", "filename": "FB_IMG_1588883894804.jpg", "url": "https://cdn/a.jpg",
+                                     "size": 3}]))  # 2020: discord sent no content_type
+    conn.close()
+    with TestClient(create_app(tmp_path)) as client:
+        (m,) = client.get(f"/api/channels/{CHANNEL}/messages").json()["messages"]
+    assert m["attachments"][0]["isImage"] is True
+    assert m["mentions"] == {"users": {"2": "Alice"}, "roles": {"5": {"name": "mods", "color": "#ff0000"}},
+                             "channels": {"20": "gen"}}

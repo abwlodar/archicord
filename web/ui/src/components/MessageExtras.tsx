@@ -1,41 +1,11 @@
-import { Fragment, type ReactNode } from 'react';
-import { CornerDownRight, Forward, BarChart3 } from 'lucide-react';
+import { CornerDownRight, Download, Forward, BarChart3 } from 'lucide-react';
 import { fmtDateTime } from '../api';
 import type { MessageEmbed, MessageItem } from '../types';
+import Markdown, { type MarkdownContext } from './Markdown';
 
-const CUSTOM_EMOJI = /<a?:(\w+):(\d+)>/g;
-
-/** Message text with custom emoji drawn from the archive (or as :name: when not stored). */
-export function RichText({ text, emojis }: { text: string; emojis: Record<string, string> }) {
-  const parts: ReactNode[] = [];
-  let last = 0;
-  for (const m of text.matchAll(CUSTOM_EMOJI)) {
-    parts.push(text.slice(last, m.index));
-    const [, name, id] = m;
-    const src = emojis[id];
-    parts.push(
-      src ? (
-        <img
-          key={m.index}
-          src={src}
-          alt={`:${name}:`}
-          title={`:${name}:`}
-          className="inline-block w-[22px] h-[22px] object-contain align-text-bottom"
-        />
-      ) : (
-        `:${name}:`
-      )
-    );
-    last = (m.index ?? 0) + m[0].length;
-  }
-  parts.push(text.slice(last));
-  return (
-    <>
-      {parts.map((p, i) => (
-        <Fragment key={i}>{p}</Fragment>
-      ))}
-    </>
-  );
+/** Message text as discord shows it: markdown, mentions, custom emoji from the archive. */
+export function RichText({ text, m, inlineOnly = false }: { text: string; m: MessageItem; inlineOnly?: boolean }) {
+  return <Markdown text={text} ctx={{ emojis: m.emojis, mentions: m.mentions }} inlineOnly={inlineOnly} />;
 }
 
 /** Custom reactions are stored as name:id or a:name:id. */
@@ -62,7 +32,7 @@ export function InteractionLine({ interaction }: { interaction: NonNullable<Mess
   );
 }
 
-export function EmbedCard({ em }: { em: MessageEmbed }) {
+export function EmbedCard({ em, ctx }: { em: MessageEmbed; ctx: MarkdownContext }) {
   if (em.videoUrl) {
     // gif embeds (tenor and the like) are short looping clips without a card
     return (
@@ -89,14 +59,18 @@ export function EmbedCard({ em }: { em: MessageEmbed }) {
           <div className="font-semibold text-[#f2f3f5] break-words">{em.title}</div>
         ))}
       {em.description && (
-        <div className="text-[#dbdee1] whitespace-pre-wrap break-words text-[13px]">{em.description}</div>
+        <div className="text-[#dbdee1] whitespace-pre-wrap break-words text-[13px]">
+          <Markdown text={em.description} ctx={ctx} />
+        </div>
       )}
       {em.fields.length > 0 && (
         <div className="grid grid-cols-3 gap-x-4 gap-y-1.5 pt-1">
           {em.fields.map((f, i) => (
             <div key={i} className={`min-w-0 ${f.inline ? '' : 'col-span-3'}`}>
               <div className="text-xs font-semibold text-[#f2f3f5] break-words">{f.name}</div>
-              <div className="text-[13px] text-[#dbdee1] whitespace-pre-wrap break-words">{f.value}</div>
+              <div className="text-[13px] text-[#dbdee1] whitespace-pre-wrap break-words">
+                <Markdown text={f.value} ctx={ctx} />
+              </div>
             </div>
           ))}
         </div>
@@ -109,12 +83,12 @@ export function EmbedCard({ em }: { em: MessageEmbed }) {
   );
 }
 
-export function Embeds({ embeds }: { embeds: MessageEmbed[] }) {
+export function Embeds({ embeds, m }: { embeds: MessageEmbed[]; m: MessageItem }) {
   if (embeds.length === 0) return null;
   return (
     <div className="mt-1.5 space-y-2 max-w-[520px]">
       {embeds.map((em) => (
-        <EmbedCard key={em.id} em={em} />
+        <EmbedCard key={em.id} em={em} ctx={{ emojis: m.emojis, mentions: m.mentions }} />
       ))}
     </div>
   );
@@ -129,10 +103,10 @@ export function Forwarded({ m }: { m: MessageItem }) {
       </div>
       {m.forwarded.content && (
         <div className="text-[16px] leading-[22px] text-[#dbdee1] whitespace-pre-wrap break-words">
-          <RichText text={m.forwarded.content} emojis={m.emojis} />
+          <RichText text={m.forwarded.content} m={m} />
         </div>
       )}
-      <Embeds embeds={m.forwarded.embeds} />
+      <Embeds embeds={m.forwarded.embeds} m={m} />
       {m.forwarded.timestamp && (
         <div className="text-[11px] text-[#949ba4]">{fmtDateTime(m.forwarded.timestamp)}</div>
       )}
@@ -188,5 +162,20 @@ export function Poll({ m }: { m: MessageItem }) {
         {p.finalized ? ' · final results' : p.expiry ? ` · ends ${fmtDateTime(p.expiry)}` : ''}
       </div>
     </div>
+  );
+}
+
+/** Over a picture or clip: always visible on touch screens, on hover elsewhere. */
+export function DownloadButton({ url, filename }: { url: string; filename: string }) {
+  return (
+    <a
+      href={url}
+      download={filename}
+      title={`Download ${filename}`}
+      aria-label={`Download ${filename}`}
+      className="absolute top-1.5 right-1.5 p-1.5 rounded-md bg-black/60 text-white/90 hover:text-white hover:bg-black/80 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity"
+    >
+      <Download className="w-4 h-4" />
+    </a>
   );
 }

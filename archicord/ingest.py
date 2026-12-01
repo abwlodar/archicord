@@ -224,6 +224,8 @@ def save_message(conn: sqlite3.Connection, m: dict, guild_id: int | None = None)
                  "timestamp": parse_time(snap.get("timestamp")),
                  "edited_timestamp": parse_time(snap.get("edited_timestamp")),
                  "attachment_ids": [str(a["id"]) for a in snap.get("attachments") or []]} if snap else None
+    for u in m.get("mentions") or []:
+        save_user(conn, u)  # names for @mentions of people who never wrote; their avatar can wait
     inter = m.get("interaction_metadata") or m.get("interaction") or {}
     if inter.get("user"):
         downloads += save_user(conn, inter["user"])

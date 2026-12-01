@@ -82,6 +82,12 @@ export interface MessageEmbed {
   fields: { name: string; value: string; inline?: boolean }[];
 }
 
+export interface MessageMentions {
+  users: Record<string, string>;
+  roles: Record<string, { name: string; color: string | null }>;
+  channels: Record<string, string>;
+}
+
 export interface MessagePoll {
   question: string;
   answers: { text: string; emoji: string | null; count: number }[];
@@ -124,6 +130,8 @@ export interface MessageItem {
   interaction: { name: string | null; userId: string; userName: string } | null;
   /** custom emoji id -> stored image */
   emojis: Record<string, string>;
+  /** names for the <@user>, <@&role> and <#channel> mentions in the text */
+  mentions: MessageMentions;
 }
 
 export interface MessagesResponse {
