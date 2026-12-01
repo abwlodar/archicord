@@ -14,6 +14,16 @@ MIGRATIONS: list[str] = [
 ]
 
 
+MAX_INT = (1 << 63) - 1  # sqlite integers are signed 64-bit
+
+
+def parse_id(text: str) -> int | None:
+    """A discord id typed by someone, or None. isdigit alone also accepts digits like "²"."""
+    if text.isascii() and text.isdigit() and int(text) <= MAX_INT:
+        return int(text)
+    return None
+
+
 def now() -> str:
     return iso(datetime.now(timezone.utc))
 

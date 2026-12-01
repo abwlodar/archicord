@@ -167,13 +167,13 @@ class Runner:
         try:
             try:
                 await bridge.register_commands()
-            except DiscordError as e:  # e.g. invited without the applications.commands scope
+            except (DiscordError, aiohttp.ClientError, asyncio.TimeoutError) as e:  # e.g. invited without the applications.commands scope
                 log.warning("cannot register slash commands: %s", e)
             while bot in self.apis.values():
                 await bridge.run_once()
                 try:
                     await report.post_if_due(self.conn, bot)
-                except DiscordError as e:
+                except (DiscordError, aiohttp.ClientError, asyncio.TimeoutError) as e:
                     log.warning("report not posted: %s", e)
                 await asyncio.sleep(setting(self.conn, "mirror_interval_s", 60))
         finally:

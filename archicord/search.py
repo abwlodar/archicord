@@ -8,7 +8,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from .db import iso
+from .db import iso, parse_id
 
 PAGE_SIZE = 25
 
@@ -216,8 +216,8 @@ def hydrate_messages(
 def _resolve_users(conn: sqlite3.Connection, guild_id: int | None, names: list[str]) -> list[int]:
     ids: set[int] = set()
     for raw in names:
-        if raw.isdigit():
-            ids.add(int(raw))
+        if (uid := parse_id(raw)) is not None:
+            ids.add(uid)
             continue
         for row in conn.execute(
             "select id from users where username = ? collate nocase or global_name = ? collate nocase",
