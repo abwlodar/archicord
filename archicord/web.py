@@ -167,11 +167,13 @@ class AccountPatchBody(BaseModel):
 class AccountGuildPatchBody(BaseModel):
     messages: bool | None = None
     members: bool | None = None
+    attachments: bool | None = None
 
 
 class AccountChannelPatchBody(BaseModel):
     enabled: bool | None = None
     priority: bool | None = None
+    attachments: bool | None = None
 
 
 class BulkChannelsPatchBody(BaseModel):
@@ -914,7 +916,7 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
             raise HTTPException(404, "Account not found")
 
         guilds = conn.execute(
-            """select ag.guild_id, ag.name, ag.icon_url, ag.member_count, ag.is_dm, ag.messages, ag.members,
+            """select ag.guild_id, ag.name, ag.icon_url, ag.member_count, ag.is_dm, ag.messages, ag.members, ag.attachments,
                       g.icon_sha256 as archived_icon_sha256
                from account_guilds ag
                left join guilds g on g.id = ag.guild_id
@@ -925,7 +927,7 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
 
         chans = conn.execute(
             """select ac.channel_id, ac.guild_id, ac.name, ac.category, ac.icon_url, ac.position,
-                      ac.enabled, ac.priority,
+                      ac.enabled, ac.priority, ac.attachments,
                       ch.icon_sha256 as archived_icon_sha256,
                       ss.complete, ss.oldest_id, ss.newest_id, ss.error as sync_error, ss.updated_at as sync_updated_at,
                       (select count(*) from messages m where m.channel_id = ac.channel_id)
@@ -957,6 +959,7 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
                     "position": c["position"],
                     "enabled": bool(c["enabled"]),
                     "priority": bool(c["priority"]),
+                    "attachments": bool(c["attachments"]),
                     "messageCount": c["msg_count"],
                     "sync": {
                         "complete": bool(c["complete"]),
@@ -981,6 +984,7 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
                     "isDm": bool(g["is_dm"]),
                     "messages": bool(g["messages"]),
                     "members": bool(g["members"]),
+                    "attachments": bool(g["attachments"]),
                     "channels": chans_by_guild.get(g["guild_id"], []),
                 }
                 for g in guilds
@@ -1061,6 +1065,11 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
                     "update account_guilds set members = ? where account_id = ? and guild_id = ?",
                     (int(body.members), aid, gid),
                 )
+            if body.attachments is not None:
+                conn.execute(
+                    "update account_guilds set attachments = ? where account_id = ? and guild_id = ?",
+                    (int(body.attachments), aid, gid),
+                )
         return {"ok": True}
 
     @app.patch("/api/admin/accounts/{account_id}/guilds/{guild_id}/channels")
@@ -1095,6 +1104,11 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
                 conn.execute(
                     "update account_channels set priority = ? where account_id = ? and channel_id = ?",
                     (int(body.priority), aid, cid),
+                )
+            if body.attachments is not None:
+                conn.execute(
+                    "update account_channels set attachments = ? where account_id = ? and channel_id = ?",
+                    (int(body.attachments), aid, cid),
                 )
         return {"ok": True}
 

@@ -6,6 +6,7 @@ import {
   Home,
   MessageSquare,
   Package,
+  Paperclip,
   RefreshCw,
   Repeat,
   Server,
@@ -334,6 +335,19 @@ function AccountsSection({
                               load();
                             }}
                           />
+                          {g.messages && (
+                            <Toggle
+                              label="Attachments"
+                              checked={g.attachments}
+                              onChange={async (v) => {
+                                await api.patch(
+                                  `/api/admin/accounts/${detail.account.id}/guilds/${g.guildId}`,
+                                  { attachments: v }
+                                );
+                                load();
+                              }}
+                            />
+                          )}
                         </div>
                       </div>
 
@@ -411,6 +425,33 @@ function AccountsSection({
                                   <span className="text-[#949ba4]">queued</span>
                                 ) : null}
                               </span>
+                              <button
+                                type="button"
+                                disabled={!g.attachments}
+                                title={
+                                  !g.attachments
+                                    ? `Attachments are off for all of ${g.isDm ? 'the DMs' : 'this server'}`
+                                    : c.attachments
+                                      ? 'Attachments are saved: click to leave them out'
+                                      : 'Attachments are left out: click to save them'
+                                }
+                                onClick={async () => {
+                                  await api.patch(
+                                    `/api/admin/accounts/${detail.account.id}/channels/${c.channelId}`,
+                                    { attachments: !c.attachments }
+                                  );
+                                  load();
+                                }}
+                                className={`p-1 ${
+                                  !g.attachments
+                                    ? 'text-[#4e5058] opacity-40 cursor-not-allowed'
+                                    : c.attachments
+                                      ? 'text-[#949ba4] hover:text-[#dbdee1] cursor-pointer'
+                                      : 'text-[#f23f43]/70 hover:text-[#f23f43] cursor-pointer'
+                                }`}
+                              >
+                                <Paperclip className="w-3.5 h-3.5" />
+                              </button>
                               <button
                                 type="button"
                                 title="Sync first"

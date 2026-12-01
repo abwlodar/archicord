@@ -233,6 +233,8 @@ export interface AdminAccountChannel {
   position: number;
   enabled: boolean;
   priority: boolean;
+  /** download this channel's (or dm's) files; also needs the server's switch */
+  attachments: boolean;
   messageCount: number;
   sync: AdminChannelSync | null;
 }
@@ -245,6 +247,7 @@ export interface AdminAccountGuild {
   isDm: boolean;
   messages: boolean;
   members: boolean;
+  attachments: boolean;
   channels: AdminAccountChannel[];
 }
 

@@ -155,6 +155,7 @@ def save_profile(conn: sqlite3.Connection, user_id: int, p: dict) -> None:
 
 # ---------------------------------------------------------------- messages
 
+FILES_OFF = "skipped: attachments are switched off"
 CUSTOM_EMOJI_RE = re.compile(r"<(a?):(\w+):(\d+)>")
 
 
@@ -181,7 +182,7 @@ def embed_media(e: dict) -> list[tuple[str, str | None]]:
 def _save_attachments(conn: sqlite3.Connection, message_id: int, attachments: list[dict]) -> list[Download]:
     downloads = []
     for a in attachments:
-        row = conn.execute("select status from attachments where id = ?", (int(a["id"]),)).fetchone()
+        row = conn.execute("select status, error from attachments where id = ?", (int(a["id"]),)).fetchone()
         conn.execute(
             """insert into attachments (id, message_id, filename, content_type, size, width, height, url,
                                         description, duration_secs)
@@ -189,7 +190,8 @@ def _save_attachments(conn: sqlite3.Connection, message_id: int, attachments: li
                on conflict (id) do update set url = excluded.url, description = excluded.description""",
             (int(a["id"]), message_id, a.get("filename") or "file", a.get("content_type"), a.get("size"),
              a.get("width"), a.get("height"), a.get("url"), a.get("description"), a.get("duration_secs")))
-        if row is None or row["status"] in ("pending", "failed"):
+        # files left out while attachments were switched off are fetched once switched back on
+        if row is None or row["status"] in ("pending", "failed") or (row["error"] or "").startswith(FILES_OFF):
             downloads.append(Download(a["url"], "attachment", int(a["id"]), a.get("content_type"), a.get("size")))
     return downloads
 

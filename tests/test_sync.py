@@ -243,3 +243,34 @@ def test_oversized_attachment_skipped(env):
     select_all(conn)
     run(s.run_once())
     assert conn.execute("select status from attachments").fetchone()[0] == "skipped"
+
+
+def test_attachments_can_be_left_out_per_channel_and_server(env):
+    conn, blobs = env
+    api = FakeApi(0)
+    thread_id = 2100
+    api.threads = [{"id": str(thread_id), "guild_id": str(GUILD), "parent_id": str(CHANNEL), "type": 11,
+                    "name": "a thread", "thread_metadata": {"archived": False}}]
+    pic = lambda i: {"id": str(800 + i), "filename": f"{i}.png", "url": f"https://cdn/{i}.png", "size": 1}
+    api.store[CHANNEL] = [FakeApi.msg(CHANNEL, 0, attachments=[pic(0)])]
+    api.store[thread_id] = [FakeApi.msg(thread_id, 0, attachments=[pic(1)])]
+    s = Syncer(conn, blobs, api, 1, files())
+    run(s.discover())
+    select_all(conn)
+    with conn:
+        conn.execute("update account_channels set attachments = 0 where channel_id = ?", (CHANNEL,))
+    run(s.run_once())
+    rows = conn.execute("select status, error from attachments order by id").fetchall()
+    assert [r["status"] for r in rows] == ["skipped", "skipped"]  # the thread follows its channel
+    assert rows[0]["error"].startswith("skipped: attachments are switched off")
+
+    # switched back on: the next pass fetches what it reads again
+    with conn:
+        conn.execute("update account_channels set attachments = 1")
+    run(s.run_once())
+    assert conn.execute("select status from attachments where id = 800").fetchone()[0] == "done"
+
+    # the server's switch covers all its channels
+    with conn:
+        conn.execute("update account_guilds set attachments = 0")
+    assert not s._files_wanted(CHANNEL) and not s._files_wanted(thread_id)

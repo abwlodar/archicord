@@ -482,3 +482,19 @@ def test_slow_search_does_not_hold_up_other_requests(tmp_path, monkeypatch):
         assert time.monotonic() - start < 2
         release.set()
         t.join()
+
+
+def test_attachments_switches_in_admin(tmp_path):
+    conn = db.connect(tmp_path)
+    with conn:
+        conn.execute("insert into accounts (id, kind, token) values (1, 'bot', 't')")
+        conn.execute("insert into account_guilds (account_id, guild_id, name) values (1, 10, 'G')")
+        conn.execute("insert into account_channels (account_id, channel_id, guild_id, name) values (1, 20, 10, 'c')")
+    conn.close()
+    with TestClient(create_app(tmp_path)) as client:
+        g = client.get("/api/admin/accounts/1").json()["guilds"][0]
+        assert g["attachments"] is True and g["channels"][0]["attachments"] is True
+        assert client.patch("/api/admin/accounts/1/guilds/10", json={"attachments": False}).status_code == 200
+        assert client.patch("/api/admin/accounts/1/channels/20", json={"attachments": False}).status_code == 200
+        g = client.get("/api/admin/accounts/1").json()["guilds"][0]
+        assert g["attachments"] is False and g["channels"][0]["attachments"] is False

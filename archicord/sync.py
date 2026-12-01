@@ -287,7 +287,25 @@ class Syncer:
 
     async def _store(self, page: list[dict], gid: int | None) -> None:
         # files right away: attachment links are signed and expire in about a day
-        await self.download(ingest.save_messages(self.conn, page, gid))
+        downloads = ingest.save_messages(self.conn, page, gid)
+        if page and not self._files_wanted(int(page[0]["channel_id"])):
+            for d in downloads:
+                if d.kind == "attachment":
+                    ingest.store_download(self.conn, d, None, ingest.FILES_OFF)
+            downloads = [d for d in downloads if d.kind != "attachment"]
+        await self.download(downloads)
+
+    def _files_wanted(self, channel_id: int) -> bool:
+        """Attachments are fetched unless switched off for the server (or the dms) or the channel
+        (or dm); a thread follows its parent channel."""
+        threads = ",".join(str(t) for t in ingest.THREADS)
+        row = self.conn.execute(
+            f"""select ac.attachments and ag.attachments from channels c
+                join account_channels ac on ac.account_id = ?
+                    and ac.channel_id = case when c.type in ({threads}) then c.parent_id else c.id end
+                join account_guilds ag on ag.account_id = ac.account_id and ag.guild_id = ac.guild_id
+                where c.id = ?""", (self.account_id, channel_id)).fetchone()
+        return row is None or bool(row[0])
 
     # ------------------------------------------------------------ members
 
