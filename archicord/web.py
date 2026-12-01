@@ -1099,7 +1099,7 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
         job = running_job(gid, "snapshot")
         if job and not force:
             # removing now would delete what the snapshot is still copying
-            raise HTTPException(409, f"a snapshot of this server is still being made ({job['progress']:.0%})")
+            raise HTTPException(409, "a snapshot of this server is still being made")
         with lock:
             exists = conn.execute("select 1 from guilds where id = ?", (gid,)).fetchone()
             if not exists:
@@ -1228,16 +1228,13 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
         if running_job(gid, kind):
             raise HTTPException(409, f"a {kind} of this server is already being made")
         job = {"id": os.urandom(6).hex(), "kind": kind, "guildId": str(gid), "guildName": row["name"],
-               "state": "running", "progress": 0.0, "message": "starting", "filename": None, "size": 0,
+               "state": "running", "filename": None, "size": 0,
                "error": None, "startedAt": db.now(), "finishedAt": None}
-
-        def progress(fraction: float, text: str) -> None:
-            job["progress"], job["message"] = round(min(max(fraction, 0.0), 1.0), 4), text
 
         def run() -> None:
             try:
-                path = Path(work(progress))
-                job.update(state="done", progress=1.0, message="done", filename=path.name,
+                path = Path(work())
+                job.update(state="done", filename=path.name,
                            size=path.stat().st_size if path.is_file() else 0)
             except Exception as exc:  # shown in the ui; the thread must not die silently
                 job.update(state="failed", error=str(exc) or type(exc).__name__)
@@ -1274,11 +1271,11 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         final = exports_dir / f"snapshot-{gid}-{stamp}.zip"
 
-        def work(progress):
+        def work():
             # written under a hidden name so the file list never shows a half-made zip
             part = exports_dir / f".{final.name}.part"
             try:
-                archicord_exports.snapshot(data_path, gid, part, progress)
+                archicord_exports.snapshot(data_path, gid, part)
                 os.replace(part, final)
             finally:
                 part.unlink(missing_ok=True)
@@ -1295,9 +1292,9 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
         exports_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
 
-        def work(progress):
+        def work():
             staging = exports_dir / f".dce-{gid}-{stamp}"
-            made = Path(archicord_exports.export_dce(data_path, gid, staging, zip=True, progress=progress))
+            made = Path(archicord_exports.export_dce(data_path, gid, staging, zip=True))
             final = exports_dir / f"dce-{gid}-{stamp}.zip"
             os.replace(made, final)
             shutil.rmtree(staging, ignore_errors=True)

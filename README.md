@@ -28,8 +28,8 @@ there is no login yet: keep it on a trusted network or behind a reverse proxy wi
 ### browsing a snapshot
 
 `admin -> snapshots` (or `archicord export <guild-id>`) writes `<guild>.zip` with the database
-and every file that server uses. in the admin panel it runs in the background with a progress
-bar; removing a server waits for its snapshot unless you confirm. to look at it anywhere:
+and every file that server uses. in the admin panel it runs in the background and says when it
+is ready; removing a server waits for its snapshot unless you confirm. to look at it anywhere:
 
 ```
 mkdir archive && cd archive && unzip ../<guild>.zip

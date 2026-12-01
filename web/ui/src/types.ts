@@ -265,8 +265,6 @@ export interface Job {
   guildId: string;
   guildName: string;
   state: 'running' | 'done' | 'failed';
-  progress: number; // 0..1
-  message: string;
   filename: string | null;
   size: number;
   error: string | null;

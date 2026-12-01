@@ -412,8 +412,7 @@ def test_remove_guild_waits_for_running_snapshot(tmp_path, monkeypatch):
         conn.execute("insert into guilds (id, name, created_at) values (?, 'g', 'now')", (GUILD_ID,))
     release = threading.Event()
 
-    def slow_snapshot(data_dir, gid, out, progress=None):
-        progress(0.4, "files 2/5")
+    def slow_snapshot(data_dir, gid, out):
         release.wait(10)
         raise RuntimeError("guild vanished")
 
@@ -422,7 +421,7 @@ def test_remove_guild_waits_for_running_snapshot(tmp_path, monkeypatch):
         job = client.post("/api/admin/exports/snapshot", json={"guildId": str(GUILD_ID)}).json()["job"]
         assert client.post("/api/admin/exports/snapshot", json={"guildId": str(GUILD_ID)}).status_code == 409
         res = client.delete(f"/api/admin/guilds/{GUILD_ID}")
-        assert res.status_code == 409 and "40%" in res.json()["detail"]
+        assert res.status_code == 409 and "still being made" in res.json()["detail"]
         assert client.delete(f"/api/admin/guilds/{GUILD_ID}?force=true").status_code == 200
         release.set()
         failed = wait_job(client, job["id"])

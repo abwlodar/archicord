@@ -597,40 +597,33 @@ type JobsProps = { jobs: Job[]; refreshJobs: () => Promise<void> };
 
 const jobLabel = (j: Job) => (j.kind === 'snapshot' ? 'Snapshot' : 'DCE export');
 
-function JobProgress({ job }: { job: Job }) {
-  const pct = Math.floor(job.progress * 100);
+function JobStatus({ job, onDismiss }: { job: Job; onDismiss?: () => void }) {
   return (
-    <div className="min-w-0 space-y-1.5">
-      <div className="flex items-center justify-between gap-3 text-xs">
-        <span className="text-[#dbdee1] truncate">
-          {jobLabel(job)} of <span className="font-semibold text-[#f2f3f5]">{job.guildName}</span>
-          {job.state === 'running' ? ' in progress' : job.state === 'done' ? ' ready' : ' failed'}
-        </span>
-        {job.state === 'running' && <span className="tabular-nums text-[#949ba4] shrink-0">{pct}%</span>}
-        {job.state === 'done' && job.filename && (
-          <a
-            href={`/api/admin/exports/${encodeURIComponent(job.filename)}`}
-            className="inline-flex items-center gap-1 text-[#00a8fc] hover:underline shrink-0"
-          >
-            <Download className="w-3.5 h-3.5" /> Download
-          </a>
-        )}
-      </div>
-      {job.state === 'running' && (
-        <div className="h-1.5 rounded-full bg-[#1e1f22] overflow-hidden">
-          <div
-            className="h-full rounded-full bg-[#5865f2] transition-[width] duration-700"
-            style={{ width: `${Math.max(pct, 2)}%` }}
-          />
-        </div>
+    <div className="flex items-center gap-2.5 min-w-0 text-xs">
+      {job.state === 'running' ? (
+        <div className="w-3.5 h-3.5 border-2 border-[#5865f2] border-t-transparent rounded-full animate-spin shrink-0" />
+      ) : (
+        <span className={`w-2 h-2 rounded-full shrink-0 ${job.state === 'done' ? 'bg-[#23a559]' : 'bg-[#f23f43]'}`} />
       )}
-      <div className={`text-[11px] truncate ${job.state === 'failed' ? 'text-[#f23f43]' : 'text-[#949ba4]'}`}>
-        {job.state === 'failed'
-          ? job.error
-          : job.state === 'done'
-            ? `${job.filename} (${fmtBytes(job.size)})`
-            : job.message}
-      </div>
+      <span className="text-[#dbdee1] truncate">
+        {jobLabel(job)} of <span className="font-semibold text-[#f2f3f5]">{job.guildName}</span>
+        {job.state === 'running' && ' in progress, you can keep using the app'}
+        {job.state === 'done' && ` ready (${fmtBytes(job.size)})`}
+        {job.state === 'failed' && <span className="text-[#f23f43]"> failed: {job.error}</span>}
+      </span>
+      {job.state === 'done' && job.filename && (
+        <a
+          href={`/api/admin/exports/${encodeURIComponent(job.filename)}`}
+          className="inline-flex items-center gap-1 text-[#00a8fc] hover:underline shrink-0"
+        >
+          <Download className="w-3.5 h-3.5" /> Download
+        </a>
+      )}
+      {onDismiss && job.state !== 'running' && (
+        <button type="button" onClick={onDismiss} className="ml-auto text-[#949ba4] hover:text-white cursor-pointer">
+          <X className="w-3.5 h-3.5" />
+        </button>
+      )}
     </div>
   );
 }
@@ -734,8 +727,8 @@ function GuildsSection({ onArchiveChanged, jobs, refreshJobs }: { onArchiveChang
                     {fmtBytes(g.blobBytes)} blobs
                   </div>
                   {snapshotOf(g.id)?.state === 'running' && (
-                    <div className="mt-2 max-w-sm">
-                      <JobProgress job={snapshotOf(g.id)!} />
+                    <div className="mt-1.5">
+                      <JobStatus job={snapshotOf(g.id)!} />
                     </div>
                   )}
                 </div>
@@ -783,8 +776,8 @@ function GuildsSection({ onArchiveChanged, jobs, refreshJobs }: { onArchiveChang
             </p>
 
             {targetSnapshot && (
-              <div className="p-3 rounded bg-[#1e1f22]">
-                <JobProgress job={targetSnapshot} />
+              <div className="p-2.5 rounded bg-[#1e1f22]">
+                <JobStatus job={targetSnapshot} />
               </div>
             )}
 
@@ -954,7 +947,7 @@ function ExportsSection({ jobs, refreshJobs }: JobsProps) {
           <div className="rounded-lg bg-[#2b2d31] p-4 space-y-4">
             <div className="text-sm font-semibold text-[#f2f3f5]">Jobs</div>
             {jobs.slice(0, 8).map((j) => (
-              <JobProgress key={j.id} job={j} />
+              <JobStatus key={j.id} job={j} />
             ))}
           </div>
         )}
@@ -1272,7 +1265,13 @@ function SettingsSection() {
 
 export default function AdminView({ section, accountId, onNavigate, onArchiveChanged }: AdminViewProps) {
   const { jobs, refresh: refreshJobs } = useJobs();
-  const running = jobs.filter((j) => j.state === 'running');
+  // running jobs, and ones finished in the last 15 min until dismissed, show above every admin page
+  const [dismissed, setDismissed] = useState<string[]>([]);
+  const banner = jobs.filter(
+    (j) =>
+      !dismissed.includes(j.id) &&
+      (j.state === 'running' || Date.now() - Date.parse(j.finishedAt ?? '') < 15 * 60_000)
+  );
   const navItems: { id: AdminSection; label: string; to: string; icon: React.ReactNode }[] = [
     { id: 'accounts', label: 'Accounts', to: '/admin/accounts', icon: <UserCog className="w-4 h-4 shrink-0" /> },
     { id: 'guilds', label: 'Archived Servers', to: '/admin/guilds', icon: <Server className="w-4 h-4 shrink-0" /> },
@@ -1316,16 +1315,12 @@ export default function AdminView({ section, accountId, onNavigate, onArchiveCha
       </aside>
 
       <main className="flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden">
-        {section !== 'exports' && running.length > 0 && (
-          <button
-            type="button"
-            onClick={() => onNavigate('/admin/exports')}
-            className="shrink-0 px-6 py-2 bg-[#2b2d31] border-b border-[#1e1f22] text-left space-y-2 hover:bg-[#2e3035] cursor-pointer"
-          >
-            {running.map((j) => (
-              <JobProgress key={j.id} job={j} />
+        {section !== 'exports' && banner.length > 0 && (
+          <div className="shrink-0 px-6 py-2 bg-[#2b2d31] border-b border-[#1e1f22] space-y-1.5">
+            {banner.map((j) => (
+              <JobStatus key={j.id} job={j} onDismiss={() => setDismissed([...dismissed, j.id])} />
             ))}
-          </button>
+          </div>
         )}
         {section === 'accounts' && <AccountsSection accountId={accountId} onNavigate={onNavigate} />}
         {section === 'guilds' && (
