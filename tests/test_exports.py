@@ -448,7 +448,8 @@ def test_export_dce_schema_media_dedup_and_flags(populated_archive, tmp_path):
             "users": [],
         },
         {
-            "emoji": {"id": "123456", "name": "pepe", "code": "pepe", "isAnimated": False, "imageUrl": None},
+            "emoji": {"id": "123456", "name": "pepe", "code": "pepe", "isAnimated": False,
+                      "imageUrl": "https://cdn.discordapp.com/emojis/123456.png"},
             "count": 2,
             "users": [],
         },
@@ -458,8 +459,10 @@ def test_export_dce_schema_media_dedup_and_flags(populated_archive, tmp_path):
     assert [u["id"] for u in m1["mentions"]] == ["11"]
     assert m1["mentions"][0]["isBot"] is True
     assert m1["inlineEmojis"] == [
-        {"id": "999888", "name": "wave", "code": "wave", "isAnimated": False, "imageUrl": None},
-        {"id": "777666", "name": "party", "code": "party", "isAnimated": True, "imageUrl": None},
+        {"id": "999888", "name": "wave", "code": "wave", "isAnimated": False,
+         "imageUrl": "https://cdn.discordapp.com/emojis/999888.png"},
+        {"id": "777666", "name": "party", "code": "party", "isAnimated": True,
+         "imageUrl": "https://cdn.discordapp.com/emojis/777666.gif"},
     ]
 
     # Message 5002: deleted reply with reference and attachment

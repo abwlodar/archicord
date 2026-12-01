@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 DB_NAME = "archicord.db"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # each entry upgrades from version i to i+1; entry 0 creates the schema
 MIGRATIONS: list[str] = [
@@ -34,6 +34,11 @@ MIGRATIONS: list[str] = [
         primary key (message_id, url)
     );
     create index message_media_url on message_media (url);
+    """,
+    # 3: the rest of what discordchatexporter writes
+    """
+    alter table users add column discriminator text;      -- legacy #1234 tags, still on bots
+    alter table messages add column call_ended_at text;   -- dm calls
     """,
 ]
 

@@ -130,7 +130,8 @@ def save_user(conn: sqlite3.Connection, u: dict) -> list[Download]:
     need = store.avatar_changed(conn, uid, u.get("avatar"))
     store.upsert_user(conn, {"id": uid, "username": u.get("username") or "unknown",
                              "global_name": u.get("global_name"), "avatar_hash": u.get("avatar"),
-                             "bot": int(bool(u.get("bot"))), "created_at": snowflake_time(uid)})
+                             "bot": int(bool(u.get("bot"))), "created_at": snowflake_time(uid),
+                             "discriminator": u.get("discriminator")})
     url = avatar_url(u)
     return [Download(url, "avatar", uid, _image_type(url))] if need else []
 
@@ -216,11 +217,16 @@ def save_message(conn: sqlite3.Connection, m: dict, guild_id: int | None = None)
     # a forward carries a copy of the original message; its files are kept as this message's files
     snap = ((m.get("message_snapshots") or [{}])[0]).get("message") or {}
     forwarded = {"content": snap.get("content") or "", "embeds": snap.get("embeds") or [],
-                 "timestamp": parse_time(snap.get("timestamp"))} if snap else None
+                 "stickers": [{"id": str(s["id"]), "name": s.get("name"), "format_type": s.get("format_type")}
+                              for s in snap.get("sticker_items") or []],
+                 "timestamp": parse_time(snap.get("timestamp")),
+                 "edited_timestamp": parse_time(snap.get("edited_timestamp")),
+                 "attachment_ids": [str(a["id"]) for a in snap.get("attachments") or []]} if snap else None
     inter = m.get("interaction_metadata") or m.get("interaction") or {}
     if inter.get("user"):
         downloads += save_user(conn, inter["user"])
-    interaction = {"name": inter.get("name") or (m.get("interaction") or {}).get("name"),
+    interaction = {"id": str(inter["id"]) if inter.get("id") else None,
+                   "name": inter.get("name") or (m.get("interaction") or {}).get("name"),
                    "user_id": str(inter["user"]["id"])} if inter.get("user") else None
     store.upsert_message(conn, {
         "id": mid, "channel_id": int(m["channel_id"]), "author_id": int(m["author"]["id"]),
@@ -234,6 +240,7 @@ def save_message(conn: sqlite3.Connection, m: dict, guild_id: int | None = None)
         "poll": json.dumps(m["poll"]) if m.get("poll") else None,
         "forwarded": json.dumps(forwarded) if forwarded else None,
         "interaction": json.dumps(interaction) if interaction else None,
+        "call_ended_at": parse_time((m.get("call") or {}).get("ended_timestamp")),
     })
     downloads += _save_attachments(conn, mid, (m.get("attachments") or []) + (snap.get("attachments") or []))
     conn.execute("delete from reactions where message_id = ?", (mid,))
@@ -251,7 +258,7 @@ def save_message(conn: sqlite3.Connection, m: dict, guild_id: int | None = None)
     for animated, _name, emoji_id in CUSTOM_EMOJI_RE.findall((m.get("content") or "") + (snap.get("content") or "")):
         url = emoji_url(emoji_id, bool(animated))
         media[url] = _image_type(url)
-    for s in stickers:
+    for s in stickers + (forwarded["stickers"] if forwarded else []):
         if url := sticker_url(s):
             media[url] = _image_type(url)
     for e in embeds + (forwarded["embeds"] if forwarded else []):

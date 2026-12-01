@@ -22,14 +22,17 @@ def upsert_message(conn: sqlite3.Connection, m: dict) -> None:
                      (m["id"], old["content"], old["edited_at"], now()))
     conn.execute(
         """insert into messages (id, channel_id, author_id, content, created_at, edited_at, type, pinned,
-                                 reply_to, webhook_id, embeds, stickers, poll, forwarded, interaction)
+                                 reply_to, webhook_id, embeds, stickers, poll, forwarded, interaction,
+                                 call_ended_at)
            values (:id, :channel_id, :author_id, :content, :created_at, :edited_at, :type, :pinned,
-                   :reply_to, :webhook_id, :embeds, :stickers, :poll, :forwarded, :interaction)
+                   :reply_to, :webhook_id, :embeds, :stickers, :poll, :forwarded, :interaction, :call_ended_at)
            on conflict (id) do update set content = excluded.content, edited_at = excluded.edited_at,
                pinned = excluded.pinned, embeds = excluded.embeds, stickers = excluded.stickers,
-               poll = excluded.poll, forwarded = excluded.forwarded, interaction = excluded.interaction""",
+               poll = excluded.poll, forwarded = excluded.forwarded, interaction = excluded.interaction,
+               call_ended_at = excluded.call_ended_at""",
         {"type": 0, "pinned": 0, "reply_to": None, "webhook_id": None, "edited_at": None, "embeds": None,
-         "stickers": None, "poll": None, "forwarded": None, "interaction": None, **m, "content": content})
+         "stickers": None, "poll": None, "forwarded": None, "interaction": None, "call_ended_at": None,
+         **m, "content": content})
 
 
 def mark_deleted(conn: sqlite3.Connection, message_id: int, when: str | None = None) -> bool:
@@ -42,13 +45,16 @@ def upsert_user(conn: sqlite3.Connection, u: dict, avatar_sha256: str | None = N
     """u: id, username, global_name, avatar_hash, bot, created_at. avatar_sha256 when the
     avatar file was stored; a new one is appended to avatar_history."""
     conn.execute(
-        """insert into users (id, username, global_name, avatar_hash, avatar_sha256, bot, created_at, seen_at)
-           values (:id, :username, :global_name, :avatar_hash, :avatar_sha256, :bot, :created_at, :seen_at)
+        """insert into users (id, username, global_name, avatar_hash, avatar_sha256, bot, created_at, seen_at,
+                              discriminator)
+           values (:id, :username, :global_name, :avatar_hash, :avatar_sha256, :bot, :created_at, :seen_at,
+                   :discriminator)
            on conflict (id) do update set username = excluded.username, global_name = excluded.global_name,
                avatar_hash = excluded.avatar_hash,
+               discriminator = coalesce(excluded.discriminator, users.discriminator),
                avatar_sha256 = coalesce(excluded.avatar_sha256, users.avatar_sha256),
                bot = excluded.bot, seen_at = excluded.seen_at""",
-        {"global_name": None, "avatar_hash": None, "bot": 0, "created_at": None, **u,
+        {"global_name": None, "avatar_hash": None, "bot": 0, "created_at": None, "discriminator": None, **u,
          "avatar_sha256": avatar_sha256, "seen_at": now()})
     if avatar_sha256:
         conn.execute("insert into avatar_history (user_id, avatar_sha256, first_seen_at) values (?, ?, ?) "
