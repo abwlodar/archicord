@@ -15,14 +15,23 @@
 self-hosted discord archive in one small container.
 
 - messages, threads, forum posts, attachments, members, roles and dms in one sqlite file
-- every file stored once, by content hash: the same image posted 1000 times is one file
-- no paths in the database: the data directory, or a `<guild>.zip` snapshot, works wherever you put it
+- attachment deduplication: every file stored once, by content hash. the same image posted
+  1000 times is one file
+- no paths in the database: the data directory, or a server's zip snapshot, works wherever you
+  put it
 - nothing is lost: deleted messages stay (shown in red), edits keep every previous version
 - discord-like browser with search: `from:` `in:` `has:` `mentions:` `before:` `after:` `during:`
   `author_type:` `pinned:` `is:deleted` `is:edited`, or a regex
-- json export compatible with [DiscordChatExporter](https://github.com/Tyrrrz/DiscordChatExporter)
-- archives through a bot token, a user account, or both
-- `/mirror` copies a channel into another one through a webhook, like a matrix bridge
+- [DiscordChatExporter](https://github.com/Tyrrrz/DiscordChatExporter) compatible snapshots
+  (json + media)
+- multiple bots and user accounts as data sources, side by side in one instance
+
+> ### `/mirror` any channel → any server
+>
+> read a channel with any account in the instance that can see it, a user account included,
+> and your bot posts it into another server, with names, avatars, replies, edits and deletions.
+> the two servers never have to share a member: the user account does not join the
+> destination, the bot does not join the source. `backfill:<n>` copies history too.
 
 ## running
 
