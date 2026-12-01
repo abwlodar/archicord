@@ -198,6 +198,16 @@ def test_threads_are_archived_as_channels(env):
     row = conn.execute("select parent_id, name from channels where id = ?", (thread_id,)).fetchone()
     assert row["parent_id"] == FORUM and row["name"] == "a forum post"
     assert conn.execute("select count(*) from messages where channel_id = ?", (thread_id,)).fetchone()[0] == 3
+    # the forum itself shows the state and messages of its posts, not "0 msgs, queued"
+    assert conn.execute("select complete from sync_state where channel_id = ?", (FORUM,)).fetchone()[0] == 1
+    from pathlib import Path
+    from fastapi.testclient import TestClient
+    from archicord.web import create_app
+    data = Path(conn.execute("pragma database_list").fetchone()[2]).parent
+    with TestClient(create_app(data)) as client:
+        chans = [c for g in client.get("/api/admin/accounts/1").json()["guilds"] for c in g["channels"]]
+    forum = next(c for c in chans if c["channelId"] == str(FORUM))
+    assert forum["messageCount"] == 3 and forum["sync"]["complete"] is True
 
 
 def test_attachments_dedup_and_expired_links(env):

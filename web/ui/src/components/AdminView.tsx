@@ -141,6 +141,7 @@ function AccountsSection({
   };
 
   const deleteAccount = async (id: string) => {
+    if (!window.confirm('Remove this account? Its server and channel selection is lost; archived messages stay.')) return;
     setError(null);
     try {
       await api.del(`/api/admin/accounts/${encodeURIComponent(id)}`);
@@ -1019,6 +1020,7 @@ function MirrorsSection() {
   }, [load]);
 
   const removeMirror = async (id: string) => {
+    if (!window.confirm('Delete this mirror? Nothing more is copied; already copied messages stay.')) return;
     setError(null);
     try {
       await api.del(`/api/admin/mirrors/${encodeURIComponent(id)}`);

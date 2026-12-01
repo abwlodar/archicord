@@ -297,9 +297,11 @@ export function SearchPanel({ guildId, query, regex, onClose, onJump, onOpenProf
   const sentinelRef = useRef<HTMLDivElement>(null);
   const offsetRef = useRef(0);
   const loadingRef = useRef(false);
+  const genRef = useRef(0); // bumped on every reset: answers to older requests are dropped
 
   const load = async (reset: boolean) => {
-    if (loadingRef.current) return;
+    if (loadingRef.current && !reset) return;
+    const gen = reset ? ++genRef.current : genRef.current;
     loadingRef.current = true;
     setLoading(true);
     const nextOffset = reset ? 0 : offsetRef.current;
@@ -312,6 +314,7 @@ export function SearchPanel({ guildId, query, regex, onClose, onJump, onOpenProf
         limit: '25',
       });
       const res = await api.get<SearchResponse>(`/api/guilds/${guildId}/search?${qs}`);
+      if (gen !== genRef.current) return;
       setTotal(res.total);
       setChannelNames(res.channelNames);
       setError(res.error);
@@ -324,10 +327,12 @@ export function SearchPanel({ guildId, query, regex, onClose, onJump, onOpenProf
         offsetRef.current = nextOffset + res.messages.length;
       }
     } catch (e) {
-      setError(String(e));
+      if (gen === genRef.current) setError(String(e));
     } finally {
-      loadingRef.current = false;
-      setLoading(false);
+      if (gen === genRef.current) {
+        loadingRef.current = false;
+        setLoading(false);
+      }
     }
   };
 

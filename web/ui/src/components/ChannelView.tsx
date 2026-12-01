@@ -476,7 +476,7 @@ export default function ChannelView({
                             key={i}
                             className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#2b2d31] border border-white/5 text-xs text-[#dbdee1]"
                           >
-                            <span>{r.emote}</span>
+                            <span>{emoteLabel(r.emote)}</span>
                             <span className="text-[#949ba4] font-medium">{r.count}</span>
                           </span>
                         ))}
@@ -521,4 +521,10 @@ export default function ChannelView({
       </div>
     </div>
   );
+}
+
+/** Custom emoji are stored as name:id or a:name:id; show them as :name: like discord does in text. */
+function emoteLabel(emote: string): string {
+  const parts = emote.split(':');
+  return parts.length >= 2 && /^\d+$/.test(parts[parts.length - 1]) ? `:${parts[parts.length - 2]}:` : emote;
 }
