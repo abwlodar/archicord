@@ -143,6 +143,8 @@ class Syncer:
             if channel["type"] in ingest.THREAD_PARENTS:
                 for thread_id in await self.sync_threads(r["channel_id"], r["guild_id"]):
                     await self.sync_channel(thread_id, r["guild_id"])
+                if channel["type"] in ingest.THREAD_ONLY:
+                    self._sum_up_threads(r["channel_id"])
         await self.download_pending()
 
     async def sync_structure(self, gid: int, is_dm: bool) -> None:
@@ -264,6 +266,14 @@ class Syncer:
     def _is_dm_guild(self, gid: int) -> bool:
         row = self.conn.execute("select is_dm from guilds where id = ?", (gid,)).fetchone()
         return bool(row and row[0])
+
+    def _sum_up_threads(self, channel_id: int) -> None:
+        """A forum or media channel has no messages of its own: its state is that of its posts."""
+        oldest, newest, complete, error = self.conn.execute(
+            """select min(s.oldest_id), max(s.newest_id), coalesce(min(coalesce(s.complete, 0)), 1), max(s.error)
+               from channels t left join sync_state s on s.channel_id = t.id where t.parent_id = ?""",
+            (channel_id,)).fetchone()
+        self._save_state(channel_id, oldest, newest, complete, error)
 
     def _save_state(self, channel_id, oldest, newest, complete, error=None) -> None:
         with self.conn:

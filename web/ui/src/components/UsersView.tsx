@@ -27,6 +27,7 @@ export default function UsersView({ onOpenProfile }: { onOpenProfile: (c: Profil
   const sentinelRef = useRef<HTMLDivElement>(null);
   const offsetRef = useRef(0);
   const loadingRef = useRef(false);
+  const genRef = useRef(0); // bumped on every reset: answers to older requests are dropped
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedQuery(query), 200);
@@ -35,7 +36,8 @@ export default function UsersView({ onOpenProfile }: { onOpenProfile: (c: Profil
 
   const fetchPage = useCallback(
     async (reset: boolean) => {
-      if (loadingRef.current) return;
+      if (loadingRef.current && !reset) return;
+      const gen = reset ? ++genRef.current : genRef.current;
       loadingRef.current = true;
       setLoading(true);
       const nextOffset = reset ? 0 : offsetRef.current;
@@ -49,6 +51,7 @@ export default function UsersView({ onOpenProfile }: { onOpenProfile: (c: Profil
           limit: '60',
         });
         const res = await api.get<UsersResponse>(`/api/users?${qs}`);
+        if (gen !== genRef.current) return;
         setTotal(res.total);
         setHasMore(res.hasMore);
         if (reset && res.servers.length > 0) setServers(res.servers);
@@ -60,8 +63,10 @@ export default function UsersView({ onOpenProfile }: { onOpenProfile: (c: Profil
           offsetRef.current = nextOffset + res.users.length;
         }
       } finally {
-        loadingRef.current = false;
-        setLoading(false);
+        if (gen === genRef.current) {
+          loadingRef.current = false;
+          setLoading(false);
+        }
       }
     },
     [debouncedQuery, server, sort, nitroOnly]

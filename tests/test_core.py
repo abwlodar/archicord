@@ -123,3 +123,21 @@ def test_remove_guild_gcs_only_unshared_blobs(env):
     assert blobs.exists(shared) and not blobs.exists(only1)
     assert conn.execute("select count(*) from messages").fetchone()[0] == 1
     assert conn.execute("select count(*) from messages_fts where messages_fts match '\"a\"'").fetchone()[0] == 0
+
+
+def test_animated_avatar_icon_and_reaction_types(env):
+    from archicord import exports, ingest
+    conn, _ = env
+    with conn:
+        icon = ingest.save_guild(conn, {"id": "10", "name": "G", "icon": "a_1", "owner_id": "1"})
+        gif = ingest.save_user(conn, {"id": "1", "username": "u1", "avatar": "a_abcd"})
+        png = ingest.save_user(conn, {"id": "2", "username": "u2", "avatar": "ef01"})
+        ingest.save_channel(conn, {"id": "20", "guild_id": "10", "name": "gen", "type": ingest.TEXT})
+        ingest.save_message(conn, {"id": "100", "channel_id": "20", "content": "x", "timestamp": "2026-01-01T00:00:00Z",
+                                   "author": {"id": "2", "username": "u2", "avatar": "ef01"},
+                                   "reactions": [{"emoji": {"id": "9", "name": "dance", "animated": True}, "count": 2},
+                                                 {"emoji": {"id": "8", "name": "wave"}, "count": 1}]})
+    assert [icon[0].content_type, gif[0].content_type, png[0].content_type] == ["image/gif", "image/gif", "image/png"]
+    keys = [r[0] for r in conn.execute("select emoji from reactions order by count desc")]
+    assert keys == ["a:dance:9", "wave:8"]
+    assert exports._parse_reaction_emoji(keys[0])["isAnimated"] is True

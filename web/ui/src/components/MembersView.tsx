@@ -34,6 +34,7 @@ export default function MembersView({
   const sentinelRef = useRef<HTMLDivElement>(null);
   const offsetRef = useRef(0);
   const loadingRef = useRef(false);
+  const genRef = useRef(0); // bumped on every reset: answers to older requests are dropped
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedQuery(query), 200);
@@ -42,7 +43,8 @@ export default function MembersView({
 
   const fetchPage = useCallback(
     async (reset: boolean) => {
-      if (loadingRef.current) return;
+      if (loadingRef.current && !reset) return;
+      const gen = reset ? ++genRef.current : genRef.current;
       loadingRef.current = true;
       setLoading(true);
       const nextOffset = reset ? 0 : offsetRef.current;
@@ -55,6 +57,7 @@ export default function MembersView({
           limit: '60',
         });
         const res = await api.get<MembersResponse>(`/api/guilds/${guildId}/members?${qs}`);
+        if (gen !== genRef.current) return;
         setTotal(res.total);
         setHasMore(res.hasMore);
         if (reset) {
@@ -66,8 +69,10 @@ export default function MembersView({
           offsetRef.current = nextOffset + res.members.length;
         }
       } finally {
-        loadingRef.current = false;
-        setLoading(false);
+        if (gen === genRef.current) {
+          loadingRef.current = false;
+          setLoading(false);
+        }
       }
     },
     [guildId, debouncedQuery, role, sort]

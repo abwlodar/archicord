@@ -49,6 +49,11 @@ def avatar_url(user: dict) -> str:
     return f"{CDN}/embed/avatars/{index}.png"
 
 
+def _image_type(url: str) -> str:
+    """Avatars and icons come as .gif when animated, .png otherwise."""
+    return "image/gif" if url.split("?", 1)[0].endswith(".gif") else "image/png"
+
+
 def icon_url(guild: dict) -> str | None:
     if not guild.get("icon"):
         return None
@@ -77,7 +82,7 @@ def save_guild(conn: sqlite3.Connection, g: dict, is_dm: bool = False) -> list[D
         (int(g["id"]), g.get("name") or "Direct Messages", int(g["owner_id"]) if g.get("owner_id") else None,
          snowflake_time(g["id"]), int(is_dm), store.now()))
     url = icon_url(g)
-    return [Download(url, "icon", int(g["id"]))] if url else []
+    return [Download(url, "icon", int(g["id"]), _image_type(url))] if url else []
 
 
 def save_role(conn: sqlite3.Connection, guild_id: int, r: dict) -> None:
@@ -119,7 +124,8 @@ def save_user(conn: sqlite3.Connection, u: dict) -> list[Download]:
     store.upsert_user(conn, {"id": uid, "username": u.get("username") or "unknown",
                              "global_name": u.get("global_name"), "avatar_hash": u.get("avatar"),
                              "bot": int(bool(u.get("bot"))), "created_at": snowflake_time(uid)})
-    return [Download(avatar_url(u), "avatar", uid, "image/png")] if need else []
+    url = avatar_url(u)
+    return [Download(url, "avatar", uid, _image_type(url))] if need else []
 
 
 def save_member(conn: sqlite3.Connection, guild_id: int, m: dict) -> list[Download]:
@@ -169,7 +175,9 @@ def save_message(conn: sqlite3.Connection, m: dict, guild_id: int | None = None)
     conn.execute("delete from reactions where message_id = ?", (int(m["id"]),))
     for r in m.get("reactions") or []:
         e = r.get("emoji") or {}
-        key = f"{e['name']}:{e['id']}" if e.get("id") else (e.get("name") or "?")
+        # custom emoji as name:id, animated ones as a:name:id (what exports.py reads back)
+        key = f"{'a:' if e.get('animated') else ''}{e.get('name')}:{e['id']}" if e.get("id") \
+            else (e.get("name") or "?")
         conn.execute("insert into reactions (message_id, emoji, count) values (?, ?, ?) "
                      "on conflict do update set count = excluded.count", (int(m["id"]), key, r.get("count") or 0))
     return downloads

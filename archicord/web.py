@@ -905,7 +905,9 @@ def create_app(data_dir: Path | str, readonly: bool = False) -> FastAPI:
                           ac.enabled, ac.priority,
                           ch.icon_sha256 as archived_icon_sha256,
                           ss.complete, ss.oldest_id, ss.newest_id, ss.error as sync_error, ss.updated_at as sync_updated_at,
-                          (select count(*) from messages m where m.channel_id = ac.channel_id) as msg_count
+                          (select count(*) from messages m where m.channel_id = ac.channel_id)
+                          + (select count(*) from messages m join channels t on t.id = m.channel_id
+                             where t.parent_id = ac.channel_id) as msg_count  -- with its threads/posts
                    from account_channels ac
                    left join channels ch on ch.id = ac.channel_id
                    left join sync_state ss on ss.channel_id = ac.channel_id
