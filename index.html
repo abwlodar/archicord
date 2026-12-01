@@ -77,6 +77,25 @@
       </div>
     </section>
 
+    <section class="section section-compact" aria-labelledby="mirror-heading">
+      <div class="container">
+        <div class="mirror-hero">
+          <div class="mirror-copy">
+            <p class="mirror-cmd">/mirror</p>
+            <h2 id="mirror-heading">any channel <span aria-hidden="true">&rarr;</span><span class="sr-only">to</span> any server</h2>
+            <p>read a channel with any account in the instance that can see it, a user account included, and your bot posts it into another server: names, avatars, replies, edits and deletions follow. the servers never have to share a member. <code>backfill:&lt;n&gt;</code> brings the history along.</p>
+          </div>
+          <ol class="mirror-flow" aria-label="how a mirror flows">
+            <li><span class="flow-label">source server</span><span class="flow-who">read by your user account</span></li>
+            <li class="flow-arrow" aria-hidden="true">&darr;</li>
+            <li><span class="flow-label">archicord</span><span class="flow-who">archives it, keeps edits and deletions</span></li>
+            <li class="flow-arrow" aria-hidden="true">&darr;</li>
+            <li><span class="flow-label">your server</span><span class="flow-who">posted by your bot through a webhook</span></li>
+          </ol>
+        </div>
+      </div>
+    </section>
+
     <section id="features" class="section">
       <div class="container">
         <div class="section-head">
@@ -104,7 +123,7 @@
                 <path d="M9 19h8a2 2 0 0 0 2-2V9"/>
               </svg>
             </div>
-            <h3>stored once by hash</h3>
+            <h3>attachment deduplication</h3>
             <p>every file is deduplicated by sha-256 content hash. the same image posted 1000 times takes space once on disk.</p>
           </article>
 
@@ -117,7 +136,7 @@
               </svg>
             </div>
             <h3>portable snapshots</h3>
-            <p>no absolute paths in the database. move the data dir anywhere, or mount a <code>&lt;guild&gt;.zip</code> snapshot read-only.</p>
+            <p>no absolute paths in the database. move the data dir anywhere, or mount a server&#39;s zip snapshot read-only.</p>
           </article>
 
           <article class="feature-card">
@@ -150,7 +169,7 @@
                 <path d="M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"/>
               </svg>
             </div>
-            <h3>dce-compatible json</h3>
+            <h3>DiscordChatExporter compatible snapshots</h3>
             <p>export any server as json and media compatible with DiscordChatExporter via <code>archicord export-dce</code>.</p>
           </article>
 
@@ -163,8 +182,8 @@
                 <path d="M16.5 14.5c2.5.3 4.5 2 4.5 5"/>
               </svg>
             </div>
-            <h3>bot, user account, or both</h3>
-            <p>archive with a bot token, a user account (for servers without a bot, dms, and profiles), or run both together.</p>
+            <h3>multiple bots and users as data sources</h3>
+            <p>add as many bot tokens and user accounts as you like. user accounts reach servers without your bot, dms and profiles.</p>
           </article>
 
           <article class="feature-card">
