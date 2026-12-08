@@ -168,20 +168,27 @@ def hydrate_messages(
     ref_map: dict[int, dict[str, Any]] = {}
     if ref_ids:
         refs = conn.execute(
-            f"""select m.id, m.content, m.author_id, u.username, u.global_name
+            f"""select m.id, m.content, m.author_id, u.username, u.global_name, mb.nick
                 from messages m left join users u on u.id = m.author_id
+                left join members mb on mb.user_id = m.author_id and mb.guild_id = ?
                 where m.id in ({_placeholders(len(ref_ids))})""",
-            ref_ids,
+            [guild_id, *ref_ids],
         ).fetchall()
         for rf in refs:
             ref_map[rf["id"]] = {
                 "id": str(rf["id"]),
-                "authorName": rf["global_name"] or rf["username"] or "Unknown",
+                "authorName": rf["nick"] or rf["global_name"] or rf["username"] or "Unknown",
                 "content": (rf["content"] or "")[:140],
+                "emojis": {},
             }
+    if ref_ids:  # custom emoji in the previews
+        for rid, x in _extras(conn, ref_ids).items():
+            if rid in ref_map:
+                ref_map[rid]["emojis"] = x["emojis"]
 
     extras = _extras(conn, msg_ids)
-    mentions = _mentions(conn, [r["content"] or "" for r in rows])
+    # the replied-to previews are shown with names too
+    mentions = _mentions(conn, [r["content"] or "" for r in rows] + [x["content"] for x in ref_map.values()], guild_id)
     out: list[dict[str, Any]] = []
     for r in rows:
         gid = msg_guild[r["id"]]
@@ -265,19 +272,22 @@ _ROLE_MENTION_RE = re.compile(r"<@&(\d+)>")
 _CHANNEL_MENTION_RE = re.compile(r"<#(\d+)>")
 
 
-def _mentions(conn: sqlite3.Connection, texts: list[str]) -> dict[str, dict[str, Any]]:
-    """Names for the <@user>, <@&role> and <#channel> mentions in these texts (one lookup for the page)."""
+def _mentions(conn: sqlite3.Connection, texts: list[str], guild_id: int | None = None) -> dict[str, dict[str, Any]]:
+    """Names for the <@user>, <@&role> and <#channel> mentions in these texts (one lookup for the page).
+    People by their nickname in the server, like discord shows them."""
     text = "\n".join(texts)
     out: dict[str, dict[str, Any]] = {"users": {}, "roles": {}, "channels": {}}
-    for key, regex, sql in (
-        ("users", _USER_MENTION_RE, "select id, coalesce(global_name, username) as name from users where id in ({})"),
-        ("roles", _ROLE_MENTION_RE, "select id, name, color from roles where id in ({})"),
-        ("channels", _CHANNEL_MENTION_RE, "select id, name from channels where id in ({})"),
+    for key, regex, sql, args in (
+        ("users", _USER_MENTION_RE, "select u.id, coalesce(m.nick, u.global_name, u.username) as name from users u "
+                                    "left join members m on m.user_id = u.id and m.guild_id = ? where u.id in ({})",
+         [guild_id]),
+        ("roles", _ROLE_MENTION_RE, "select id, name, color from roles where id in ({})", []),
+        ("channels", _CHANNEL_MENTION_RE, "select id, name from channels where id in ({})", []),
     ):
         ids = [i for i in {parse_id(x) for x in regex.findall(text)} if i is not None]
         if not ids:
             continue
-        for row in conn.execute(sql.format(_placeholders(len(ids))), ids):
+        for row in conn.execute(sql.format(_placeholders(len(ids))), args + ids):
             out[key][str(row["id"])] = (
                 {"name": row["name"], "color": role_hex(row["color"])} if key == "roles" else row["name"]
             )

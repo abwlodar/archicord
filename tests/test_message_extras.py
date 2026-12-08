@@ -198,3 +198,16 @@ def test_untyped_old_images_and_mention_names(tmp_path):
     assert m["attachments"][0]["isImage"] is True
     assert m["mentions"] == {"users": {"2": "Alice"}, "roles": {"5": {"name": "mods", "color": "#ff0000"}},
                              "channels": {"20": "gen"}}
+
+
+def test_reply_preview_has_mention_names(tmp_path):
+    conn = setup(tmp_path)
+    save(conn, message(100, content="a zrób to <@2>", mentions=[{"id": "2", "username": "phil"}]),
+         message(101, content="ok", message_reference={"message_id": "100"}))
+    with conn:
+        conn.execute("insert into members (guild_id, user_id, nick) values (?, 2, 'Phil')", (int(GUILD),))
+    conn.close()
+    with TestClient(create_app(tmp_path)) as client:
+        msgs = client.get(f"/api/channels/{CHANNEL}/messages").json()["messages"]
+    reply = next(m for m in msgs if m["id"] == "101")
+    assert reply["replyTo"]["content"] == "a zrób to <@2>" and reply["mentions"]["users"] == {"2": "Phil"}  # the server nickname

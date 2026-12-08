@@ -4,6 +4,7 @@ import { api, fmtBytes, fmtDateTime, fmtTime, initials } from '../api';
 import type { GuildDetail, MessageItem, MessagesResponse, ProfileClick } from '../types';
 import { SearchBar, SearchPanel } from './SearchPanel';
 import { DownloadButton, Embeds, Forwarded, InteractionLine, Poll, Reaction, RichText, Stickers } from './MessageExtras';
+import Markdown from './Markdown';
 
 interface ChannelViewProps {
   guild: GuildDetail | null;
@@ -280,7 +281,13 @@ export default function ChannelView({
                         className="flex items-center gap-1.5 text-xs text-[#949ba4] hover:text-[#dbdee1] mb-1 -ml-1 max-w-full cursor-pointer"
                       >
                         <span className="font-medium text-[#b5bac1] shrink-0">↩ {m.replyTo.authorName}</span>
-                        <span className="truncate">{m.replyTo.content || '[attachment]'}</span>
+                        <span className="truncate">
+                          {m.replyTo.content ? (
+                            <Markdown text={m.replyTo.content} ctx={{ emojis: m.replyTo.emojis, mentions: m.mentions }} inlineOnly />
+                          ) : (
+                            '[attachment]'
+                          )}
+                        </span>
                       </button>
                     )}
 

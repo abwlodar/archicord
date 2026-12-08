@@ -120,7 +120,7 @@ export interface MessageItem {
   deletedAt: string | null;
   versions: MessageVersion[];
   isPinned: boolean;
-  replyTo: { id: string; authorName: string; content: string } | null;
+  replyTo: { id: string; authorName: string; content: string; emojis: Record<string, string> } | null;
   attachments: MessageAttachment[];
   embeds: MessageEmbed[];
   reactions: { emote: string; count: number }[];

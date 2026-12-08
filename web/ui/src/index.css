@@ -1,5 +1,16 @@
 @import "tailwindcss";
 
+/* emoji drawn like discord draws them (twemoji), from the image itself, not the system font.
+   only emoji code points: digits, # and * keep the text font */
+@font-face {
+  font-family: "Twemoji";
+  src: url("../node_modules/twemoji-colr-font/twemoji.woff2") format("woff2");
+  font-display: swap;
+  unicode-range: U+00A9, U+00AE, U+200D, U+203C, U+2049, U+20E3, U+2122, U+2139, U+2194-21AA, U+231A-23FF,
+    U+24C2, U+25AA-27BF, U+2934-2935, U+2B05-2B55, U+3030, U+303D, U+3297, U+3299, U+FE0F, U+1F000-1FAFF,
+    U+E0020-E007F;
+}
+
 @layer base {
   :root {
     color-scheme: dark;
@@ -10,7 +21,7 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
-    font-family: "gg sans", "Noto Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+    font-family: "Twemoji", "gg sans", "Noto Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
   }
 
   /* Subtle Discord-like scrollbars everywhere */

@@ -10,7 +10,8 @@
   "dependencies": {
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "twemoji-colr-font": "^15.0.3"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.8",
