@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import mimetypes
 import os
 import re
 import shutil
@@ -21,6 +22,8 @@ from pydantic import BaseModel
 from . import db, search, store
 from .blobs import BlobStore
 from .search import blob_url, escape_like, hydrate_messages, role_hex
+
+mimetypes.add_type("font/woff2", ".woff2")  # the ui's emoji font; python's table lacks it
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _STATIC_EXT_RE = re.compile(r"\.[a-z0-9]{1,8}$", re.IGNORECASE)
