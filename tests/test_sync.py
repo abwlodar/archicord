@@ -274,3 +274,19 @@ def test_attachments_can_be_left_out_per_channel_and_server(env):
     with conn:
         conn.execute("update account_guilds set attachments = 0")
     assert not s._files_wanted(CHANNEL) and not s._files_wanted(thread_id)
+
+
+def test_sync_command_makes_one_pass_and_returns(tmp_path, monkeypatch):
+    from archicord import runner
+    api = FakeApi(150)
+    api.me = lambda: asyncio.sleep(0, {"id": "10", "username": "archibot"})
+    monkeypatch.setattr(runner, "BotApi", lambda token, session: api)
+    monkeypatch.setattr(runner, "http_chunks", lambda session, url: files()(url))
+    conn = db.connect(tmp_path)
+    with conn:
+        conn.execute("insert into accounts (id, kind, token) values (1, 'bot', 't')")
+    run(runner.Runner(tmp_path).once())  # first run: finds the servers, nothing is selected yet
+    select_all(conn)
+    run(runner.Runner(tmp_path).once())
+    assert conn.execute("select count(*) from messages").fetchone()[0] == 150
+    assert conn.execute("select state, name from accounts").fetchone()[:] == ("idle", "archibot")

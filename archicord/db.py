@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 DB_NAME = "archicord.db"
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 # each entry upgrades from version i to i+1; entry 0 creates the schema
 MIGRATIONS: list[str] = [
@@ -44,6 +44,10 @@ MIGRATIONS: list[str] = [
     """
     alter table account_guilds add column attachments integer not null default 1;
     alter table account_channels add column attachments integer not null default 1;
+    """,
+    # 5: /mirror set only records the backfill; the next copy pass (maybe in `archicord sync`) reads it
+    """
+    alter table mirrors add column backfill integer not null default 0;
     """,
 ]
 

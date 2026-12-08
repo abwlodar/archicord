@@ -28,7 +28,7 @@ self-hosted discord archive in one small container.
   (json + media)
 - multiple bots and user accounts as data sources, side by side in one instance
 
-> ### `/mirror` any channel → any server
+> ### `/mirror set` any channel → any server
 >
 > read a channel with any account in the instance that can see it, a user account included,
 > and your bot posts it into another server, with names, avatars, replies, edits and deletions.
@@ -65,9 +65,24 @@ mkdir archive && cd archive && unzip ../<guild>.zip
 docker run --rm -p 8080:8080 -v "$PWD":/data:ro ghcr.io/abwlodar/archicord:latest archicord serve --readonly
 ```
 
+### collecting once a day
+
+by default archicord collects all the time. to collect once a day instead and only keep the
+web ui (and the bot's commands) running, set `ARCHICORD_NO_SYNC: "1"` in `docker-compose.yml`
+and let cron start one pass, which exits when it is done:
+
+```
+0 22 * * * cd /path/to/archicord && flock -n /tmp/archicord-sync.lock docker compose run --rm archicord archicord sync
+```
+
+discord links to attachments expire after about a day, so do not go much longer between runs.
+a new account's servers show up in the admin panel after its first run (start one by hand with
+the same command).
+
 ## how it works
 
-one process: a web server and a sync loop per account.
+one process: a web server and a sync loop per account (or a web server, and `archicord sync`
+now and then).
 
 - each account syncs on its own interval (bot every 5 min, user account every 15 min, editable
   per account). a pass finds what the account can see, then for every selected channel:
@@ -123,13 +138,14 @@ password changes, so close the tab instead of logging out.
 
 ## mirrors
 
-with a bot in the instance, `/mirror <source channel id> <destination channel>` copies new
+with a bot in the instance, `/mirror set <source channel id> <destination channel>` copies new
 messages from the source into the destination through a webhook, with the author's name and
 avatar. any account in the instance that can read the source is used to read it, the bot
 posts. `backfill:<n>` also copies the n messages before (up to 1000, one every 2 s, as fast as
 discord lets a webhook post); on an existing mirror it fills in what came before, skipping
-what was already copied. edits and deletions follow, replies are quoted. `/unmirror` and `/mirrors` manage them,
-so does `admin -> mirrors`. sources are checked every 60 s.
+what was already copied. edits and deletions follow, replies are quoted. `/mirror remove` and
+`/mirror list` manage them, so does `admin -> mirrors`. sources are checked every 60 s, or on
+every `archicord sync` when collecting once a day.
 
 the bot's commands work only for archicord admins: discord user ids listed in
 `admin -> settings` or in `ARCHICORD_ADMINS` (comma separated). until one is set nobody can
@@ -142,6 +158,8 @@ is fine with the people involved.
 
 ```
 archicord serve [--readonly]          web ui + sync (default command of the image)
+archicord serve --no-sync             web ui + the bot's commands, nothing collected
+archicord sync                        one pass of every account, mirror and report, then exit
 archicord export <guild> [-o x.zip]   snapshot of one server
 archicord export-dce <guild> [-o dir] DiscordChatExporter json + media
 archicord import <x.zip>              unpack a snapshot into an empty data dir

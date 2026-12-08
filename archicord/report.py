@@ -35,7 +35,7 @@ def compare(now: int, prev: int | None) -> str:
     return f" (previous period: +{prev:,}{change})"
 
 
-def due(conn: sqlite3.Connection) -> bool:
+def due(conn: sqlite3.Connection, early_h: float = 0) -> bool:
     if not db.get_setting(conn, "report_channel_id"):
         return False
     last = json.loads(db.get_setting(conn, "report_last", "null") or "null")
@@ -43,7 +43,7 @@ def due(conn: sqlite3.Connection) -> bool:
         return True
     hours = float(db.get_setting(conn, "report_interval_h", str(INTERVAL_H)) or INTERVAL_H)
     elapsed = datetime.now(timezone.utc) - datetime.fromisoformat(last["at"].replace("Z", "+00:00"))
-    return elapsed.total_seconds() >= hours * 3600
+    return elapsed.total_seconds() >= (hours - early_h) * 3600
 
 
 def build(conn: sqlite3.Connection) -> tuple[dict, dict]:
@@ -73,8 +73,8 @@ def remember(conn: sqlite3.Connection, now: dict) -> None:
     db.set_setting(conn, "report_last", json.dumps(now))
 
 
-async def post_if_due(conn: sqlite3.Connection, bot) -> bool:
-    if not due(conn):
+async def post_if_due(conn: sqlite3.Connection, bot, early_h: float = 0) -> bool:
+    if not due(conn, early_h):
         return False
     embed, now = build(conn)
     channel = int(db.get_setting(conn, "report_channel_id"))

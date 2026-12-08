@@ -1,9 +1,10 @@
-"""/mirror <source> <dest>: copy a channel into another one, like a matrix bridge.
+"""/mirror set <source> <dest>: copy a channel into another one, like a matrix bridge.
 
 Messages from the source show up in the destination through a webhook with the
 author's name and avatar. Any account in the instance that can read the source
-is used to read it (polling every mirror_interval_s); the bot posts. Edits and
-deletions in the source are carried over within the re-read window (newest page).
+is used to read it (polling every mirror_interval_s, or once per `archicord sync`);
+the bot posts. Edits and deletions in the source are carried over within the
+re-read window (newest page).
 
 The bot receives slash commands over a minimal gateway connection: no intents,
 nothing but INTERACTION_CREATE, reconnect from scratch on any error.
@@ -12,10 +13,10 @@ nothing but INTERACTION_CREATE, reconnect from scratch on any error.
 import asyncio
 import json
 import logging
-import sqlite3
-
 import os
 import re
+import sqlite3
+import time
 
 import aiohttp
 
@@ -29,22 +30,32 @@ EPHEMERAL = 64
 WEBHOOK_FILE_LIMIT = 10 * 1024 * 1024  # what a webhook may upload without server boosts
 MAX_BACKFILL = 1000
 
+SUB_COMMAND = 1
+_SOURCE = {"type": 3, "name": "source", "description": "source channel id", "required": True}
+_DEST = {"type": 7, "name": "dest", "description": "destination channel", "required": True}
+# one command, /mirror list | set | remove (registering replaces the old /unmirror and /mirrors)
 COMMANDS = [
-    {"name": "mirror", "description": "Copy messages of a channel (from any server archicord can read) into another",
-     "options": [{"type": 3, "name": "source", "description": "source channel id", "required": True},
-                 {"type": 7, "name": "dest", "description": "destination channel", "required": True},
-                 {"type": 4, "name": "backfill", "description": "also copy this many earlier messages",
-                  "min_value": 1, "max_value": MAX_BACKFILL}]},
-    {"name": "unmirror", "description": "Stop copying a channel",
-     "options": [{"type": 3, "name": "source", "description": "source channel id", "required": True},
-                 {"type": 7, "name": "dest", "description": "destination channel", "required": True}]},
-    {"name": "mirrors", "description": "List channel mirrors posting into this server"},
+    {"name": "mirror", "description": "Copy channels (from any server archicord can read) into this one",
+     "options": [
+         {"type": SUB_COMMAND, "name": "list", "description": "Mirrors posting into this server"},
+         {"type": SUB_COMMAND, "name": "set", "description": "Copy messages of a channel into another",
+          "options": [_SOURCE, _DEST, {"type": 4, "name": "backfill", "description": "also copy this many earlier "
+                                       "messages", "min_value": 1, "max_value": MAX_BACKFILL}]},
+         {"type": SUB_COMMAND, "name": "remove", "description": "Stop copying a channel", "options": [_SOURCE, _DEST]},
+     ]},
 ]
+
+
+def snowflake_now() -> int:
+    """An id newer than every message so far: a new mirror copies what comes after it."""
+    return (int(time.time() * 1000) - ingest.DISCORD_EPOCH_MS) << 22
 
 
 class Bridge:
     # discord lets webhooks post about 30 messages a minute per channel
     post_delay = 2.0
+    # when a new mirror shows its first copies; `archicord serve --no-sync` copies only in `archicord sync`
+    copies_start = "within a minute"
 
     def __init__(self, conn: sqlite3.Connection, session: aiohttp.ClientSession, bot: BotApi,
                  readers: callable):
@@ -68,12 +79,14 @@ class Bridge:
         return {p for p in re.split(r"[\s,;]+", raw) if p.isdigit()}
 
     async def on_interaction(self, i: dict) -> None:
-        name = (i.get("data") or {}).get("name")
-        opts = {o["name"]: o["value"] for o in (i.get("data") or {}).get("options") or []}
+        data = i.get("data") or {}
+        if data.get("name") != "mirror":
+            return
+        sub = (data.get("options") or [{}])[0]  # the sub command: list, set or remove
+        name = sub.get("name")
+        opts = {o["name"]: o["value"] for o in sub.get("options") or []}
         user_id = ((i.get("member") or {}).get("user") or i.get("user") or {}).get("id")
         admins = self.admins()
-        if name not in ("mirror", "unmirror", "mirrors"):
-            return
         # answer "thinking..." first: discord drops interactions not answered within 3 s,
         # and reading a source for a backfill can take longer
         await self.bot.request("POST", f"/interactions/{i['id']}/{i['token']}/callback",
@@ -84,36 +97,26 @@ class Bridge:
                         "/admin -> settings (or ARCHICORD_ADMINS)")
             elif str(user_id) not in admins:
                 text = "only archicord admins can use this"
-            elif name == "mirror":
+            elif name == "set":
                 text = await self.add(int(opts["source"]), int(opts["dest"]), int(user_id),
                                       min(int(opts.get("backfill") or 0), MAX_BACKFILL))
-            elif name == "unmirror":
+            elif name == "remove":
                 text = self.remove(int(opts["source"]), int(opts["dest"]))
-            else:
+            elif name == "list":
                 text = self.describe(int(i.get("guild_id") or 0))
+            else:
+                text = "use /mirror list, /mirror set or /mirror remove"
         except (ValueError, KeyError):
             text = "source must be a channel id"
         await self.bot.request("PATCH", f"/webhooks/{i['application_id']}/{i['token']}/messages/@original",
                                route="/webhooks/interaction", json={"content": text})
 
     async def add(self, source: int, dest: int, by: int, backfill: int = 0) -> str:
-        """backfill: start that many messages back. on an existing mirror it moves the cursor
-        back; messages already copied are skipped."""
+        """Copies what the source gets from now on. backfill: also that many messages before,
+        read at the next copy pass (on an existing mirror messages already copied are skipped).
+        Nothing is read here: the account that can read the source may only run in `archicord sync`."""
         if source == dest:
             return "source and destination are the same channel"
-        reader = await self._reader(source)
-        if reader is None:
-            return f"no account in this archicord can read <#{source}>"
-        newest = await reader.messages(source, limit=1)
-        cursor = int(newest[0]["id"]) if newest else None
-        before = None
-        while backfill > 0 and cursor:
-            page = await reader.messages(source, before=before, limit=min(backfill, 100))
-            if not page:
-                break
-            backfill -= len(page)
-            before = min(int(x["id"]) for x in page)
-            cursor = before - 1  # copying starts after the cursor
         old = self.conn.execute("select webhook_id, webhook_token from mirrors where source_channel_id = ? "
                                 "and dest_channel_id = ?", (source, dest)).fetchone()
         if old:  # keep the webhook: only it can edit and delete the copies it posted
@@ -127,14 +130,12 @@ class Bridge:
         with self.conn:
             self.conn.execute(
                 """insert into mirrors (source_channel_id, dest_channel_id, webhook_id, webhook_token, created_by,
-                                        created_at, cursor_id) values (?, ?, ?, ?, ?, ?, ?)
+                                        created_at, cursor_id, backfill) values (?, ?, ?, ?, ?, ?, ?, ?)
                    on conflict (source_channel_id, dest_channel_id) do update set webhook_id = excluded.webhook_id,
-                       webhook_token = excluded.webhook_token,
-                       cursor_id = case when ? then min(excluded.cursor_id, coalesce(mirrors.cursor_id, excluded.cursor_id))
-                                   else mirrors.cursor_id end""",
-                (source, dest, int(hook["id"]), hook["token"], by, now(), cursor, before is not None))
-        extra = " and earlier messages (one every 2 s)" if before else ""
-        return f"mirroring <#{source}> into <#{dest}>. new messages{extra} appear within a minute"
+                       webhook_token = excluded.webhook_token, backfill = max(mirrors.backfill, excluded.backfill)""",
+                (source, dest, int(hook["id"]), hook["token"], by, now(), snowflake_now(), backfill))
+        extra = f" and the {backfill} before (one every 2 s)" if backfill else ""
+        return f"mirroring <#{source}> into <#{dest}>. new messages{extra} appear {self.copies_start}"
 
     def remove(self, source: int, dest: int) -> str:
         with self.conn:
@@ -171,8 +172,23 @@ class Bridge:
     async def _copy(self, m: sqlite3.Row) -> None:
         reader = await self._reader(m["source_channel_id"])
         if reader is None:
+            log.warning("mirror %s -> %s: no account can read the source", m["source_channel_id"],
+                        m["dest_channel_id"])
             return
         cursor = m["cursor_id"]
+        if m["backfill"]:
+            # start that many messages further back; what was already copied is skipped below
+            left, before = m["backfill"], (cursor + 1 if cursor else None)
+            while left > 0:
+                page = await reader.messages(m["source_channel_id"], before=before, limit=min(left, 100))
+                if not page:
+                    break
+                left -= len(page)
+                before = min(int(x["id"]) for x in page)
+            if before is not None:
+                cursor = min(cursor or before, before - 1)
+            with self.conn:
+                self.conn.execute("update mirrors set cursor_id = ?, backfill = 0 where id = ?", (cursor, m["id"]))
         copied = 0
         # new messages, oldest first
         while True:

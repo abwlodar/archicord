@@ -120,7 +120,7 @@ def test_deleted_webhook_drops_mirror(env):
     assert env.execute("select count(*) from mirrors").fetchone()[0] == 0
 
 
-def run_command(env, user_id, name="mirrors"):
+def run_command(env, user_id, name="list"):
     sent = []
 
     class Bot:
@@ -129,7 +129,8 @@ def run_command(env, user_id, name="mirrors"):
 
     bridge = Bridge(env, Session(), Bot(), readers=lambda: [])
     asyncio.run(bridge.on_interaction({"id": "1", "token": "t", "application_id": "3", "guild_id": "9", "data": {
-        "name": name, "options": [{"name": "source", "value": str(SRC)}, {"name": "dest", "value": str(DEST)}]},
+        "name": "mirror", "options": [{"type": 1, "name": name, "options": [
+            {"name": "source", "value": str(SRC)}, {"name": "dest", "value": str(DEST)}]}]},
         "member": {"permissions": str(1 << 3), "user": {"id": user_id}}}))
     assert sent[0] == {"type": 5, "data": {"flags": 64}}  # deferred, only the caller sees it
     return sent[-1]["content"]
@@ -138,9 +139,9 @@ def run_command(env, user_id, name="mirrors"):
 def test_commands_need_an_instance_admin(env, monkeypatch):
     monkeypatch.delenv("ARCHICORD_ADMINS", raising=False)
     # a server administrator is not enough, and with no admins nobody can
-    assert "no archicord admins" in run_command(env, "5", "mirror")
+    assert "no archicord admins" in run_command(env, "5", "set")
     db.set_setting(env, "admin_user_ids", "7,8")
-    for name in ("mirror", "unmirror", "mirrors"):
+    for name in ("set", "remove", "list"):
         assert "only archicord admins" in run_command(env, "5", name)
     assert "only archicord admins" not in run_command(env, "8")
     monkeypatch.setenv("ARCHICORD_ADMINS", "5")
@@ -160,7 +161,7 @@ def test_backfill_copies_earlier_messages_once(env):
     asyncio.run(bridge.run_once())
     assert session.posts == []
     text = asyncio.run(bridge.add(SRC, DEST, 5, backfill=3))
-    assert "earlier" in text
+    assert "the 3 before" in text
     asyncio.run(bridge.run_once())
     assert [p["content"] for p in session.posts] == ["m7", "m8", "m9"]
     # same webhook kept, so earlier copies stay editable
@@ -200,3 +201,29 @@ def test_describe_lists_mirrors_of_this_server(env):
     bridge = Bridge(env, Session(), bot=None, readers=lambda: [])
     assert bridge.describe(10) == f"<#{SRC}> -> <#{DEST}>\n<#444> -> <#333>"  # DEST is not archived: listed
     assert bridge.describe(99) == f"<#{SRC}> -> <#{DEST}>"
+
+
+def test_mirror_sub_commands(env, monkeypatch):
+    monkeypatch.setenv("ARCHICORD_ADMINS", "5")
+    assert run_command(env, "5", "list") == f"<#{SRC}> -> <#{DEST}>"
+    assert run_command(env, "5", "remove") == "mirror removed"
+    assert run_command(env, "5", "list") == "no mirrors"
+
+
+def test_new_mirror_copies_from_now_without_reading(env):
+    from archicord.mirror import snowflake_now
+
+    class Bot:
+        async def request(self, method, path, route=None, json=None, **kw):
+            return {"id": "77", "token": "x"}
+
+    env.execute("delete from mirrors")
+    reader = Reader([msg(0)])  # older than the mirror: not copied
+    session = Session()
+    bridge = Bridge(env, session, Bot(), readers=lambda: [])  # set needs no reader: it may only run later
+    assert "appear within a minute" in asyncio.run(bridge.add(SRC, DEST, 5))
+    later = snowflake_now() + (1000 << 22)  # a second after the mirror was made
+    reader.msgs.append(msg(0, "new", id=str(later)))
+    bridge.readers = lambda: [reader]
+    asyncio.run(bridge.run_once())
+    assert [p["content"] for p in session.posts] == ["new"]

@@ -4,6 +4,10 @@ The admin panel only writes rows (accounts, selections, settings); this loop
 notices them within a few seconds. Each account syncs on its own interval
 (bot 5 min, user 15 min by default); clearing accounts.last_sync_at asks for
 an immediate pass.
+
+Or not all the time: `archicord sync` (Runner.once) makes one pass of every
+account, the mirrors and the report, then exits, for a daily cron job, while
+`archicord serve --no-sync` keeps the web ui and the bot's commands (commands()).
 """
 
 import asyncio
@@ -24,6 +28,8 @@ log = logging.getLogger(__name__)
 
 DEFAULT_INTERVAL_MIN = {"bot": 5, "user": 15}
 TICK = 10
+PROFILES_PER_PASS = 20
+PROFILES_PER_RUN = 300  # `archicord sync` comes once a day: about 15 min of slow profile lookups
 
 
 def setting(conn: sqlite3.Connection, key: str, default: float) -> float:
@@ -83,15 +89,15 @@ class Runner:
         last = datetime.fromisoformat(row["last_sync_at"].replace("Z", "+00:00"))
         return datetime.now(timezone.utc) - last >= timedelta(minutes=interval)
 
-    async def account(self, account_id: int, kind: str, token: str) -> None:
-        api = None
+    async def connect(self, account_id: int, kind: str, token: str):
+        """Log in and remember who the account is. Returns the api."""
+        self.status(account_id, "connecting")
+        if kind == "bot":
+            api = BotApi(token, self.session)
+        else:
+            from .userapi import UserApi
+            api = await UserApi.start(token)
         try:
-            self.status(account_id, "connecting")
-            if kind == "bot":
-                api = BotApi(token, self.session)
-            else:
-                from .userapi import UserApi
-                api = await UserApi.start(token)
             me = await api.me()
             syncer = self.syncer(api, account_id)
             with self.conn:
@@ -102,24 +108,68 @@ class Runner:
             with self.conn:
                 self.conn.execute("update accounts set avatar_sha256 = (select avatar_sha256 from users where id = ?) "
                                   "where id = ?", (int(me["id"]), account_id))
+        except BaseException:
+            await self.close(api)
+            raise
+        self.status(account_id, "idle")
+        return api
+
+    @staticmethod
+    async def close(api) -> None:
+        if hasattr(api, "close"):
+            await api.close()
+
+    def failed(self, account_id: int, e: Exception) -> None:
+        if isinstance(e, DiscordError):
+            # 401: token rejected (logged out, changed password). stays until the token changes
+            self.status(account_id, "error", error="token rejected" if e.status == 401 else str(e)[:500])
+        else:
+            log.exception("account %s stopped", account_id)
+            self.status(account_id, "error", error=str(e)[:500] or type(e).__name__)
+
+    async def account(self, account_id: int, kind: str, token: str) -> None:
+        api = None
+        try:
+            api = await self.connect(account_id, kind, token)
             self.apis[account_id] = api
-            self.status(account_id, "idle")
             while True:
                 if self.due(account_id, kind):
                     await self.sync_pass(account_id, api)
                 await asyncio.sleep(TICK)
         except asyncio.CancelledError:
             raise
-        except DiscordError as e:
-            # 401: token rejected (logged out, changed password). stays until the token changes
-            self.status(account_id, "error", error="token rejected" if e.status == 401 else str(e)[:500])
         except Exception as e:
-            log.exception("account %s stopped", account_id)
-            self.status(account_id, "error", error=str(e)[:500] or type(e).__name__)
+            self.failed(account_id, e)
         finally:
             self.apis.pop(account_id, None)
-            if api is not None and hasattr(api, "close"):
-                await api.close()
+            if api is not None:
+                await self.close(api)
+
+    async def once(self) -> None:
+        """One pass of every account (side by side), then the mirrors and the report."""
+        self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=600))
+
+        async def one(row) -> None:
+            try:
+                api = await self.connect(row["id"], row["kind"], row["token"])
+                self.apis[row["id"]] = api
+                await self.sync_pass(row["id"], api, PROFILES_PER_RUN)
+            except Exception as e:
+                self.failed(row["id"], e)
+
+        try:
+            rows = self.conn.execute("select id, kind, token from accounts").fetchall()
+            await asyncio.gather(*(one(r) for r in rows))
+            bot = self.bot()
+            if bot is not None:
+                await Bridge(self.conn, self.session, bot, self.readers(bot)).run_once()
+                await self.report(bot, early_h=3)  # the day's run may finish a bit earlier than yesterday's
+            log.info("sync finished")
+        finally:
+            for api in self.apis.values():
+                await self.close(api)
+            self.apis.clear()
+            await self.session.close()
 
     def syncer(self, api, account_id: int) -> Syncer:
         def progress(text: str) -> None:
@@ -133,7 +183,7 @@ class Runner:
                       delay=setting(self.conn, "request_delay_s", 0),
                       on_progress=progress)
 
-    async def sync_pass(self, account_id: int, api) -> None:
+    async def sync_pass(self, account_id: int, api, profiles: int = PROFILES_PER_PASS) -> None:
         syncer = self.syncer(api, account_id)
         self.status(account_id, "syncing", "looking for servers and channels")
         try:
@@ -144,7 +194,7 @@ class Runner:
                 self.status(account_id, "syncing", "collecting members")
                 await syncer.sync_structure(gid, False)
                 await syncer.sync_members(gid)
-            await syncer.sync_profiles(limit=20, delay=setting(self.conn, "profile_delay_s", 3))
+            await syncer.sync_profiles(limit=profiles, delay=setting(self.conn, "profile_delay_s", 3))
             with self.conn:
                 self.conn.execute("update accounts set last_sync_at = ? where id = ?", (db.now(), account_id))
             self.status(account_id, "idle")
@@ -156,25 +206,63 @@ class Runner:
                 self.conn.execute("update accounts set last_sync_at = ? where id = ?", (db.now(), account_id))
             self.status(account_id, "error", error=str(e)[:500])
 
+    def bot(self):
+        return next((a for a in self.apis.values() if getattr(a, "kind", None) == "bot"), None)
+
+    def readers(self, bot):
+        return lambda: [bot] + [a for a in self.apis.values() if a is not bot]
+
+    async def report(self, bot, early_h: float = 0) -> None:
+        try:
+            await report.post_if_due(self.conn, bot, early_h)
+        except (DiscordError, aiohttp.ClientError, asyncio.TimeoutError) as e:
+            log.warning("report not posted: %s", e)
+
     async def mirrors(self) -> None:
         """Mirrors and the daily report need a bot to post; any account may read a source."""
-        bot = next((self.apis[a] for a in self.apis if getattr(self.apis[a], "kind", None) == "bot"), None)
+        bot = self.bot()
         if bot is None:
             await asyncio.sleep(TICK)
             return
-        bridge = Bridge(self.conn, self.session, bot, lambda: [bot] + [a for a in self.apis.values() if a is not bot])
-        commands = asyncio.create_task(gateway(bot, self.session, bridge.on_interaction))
+        bridge = Bridge(self.conn, self.session, bot, self.readers(bot))
+        commands = asyncio.create_task(listen(bridge))
         try:
-            try:
-                await bridge.register_commands()
-            except (DiscordError, aiohttp.ClientError, asyncio.TimeoutError) as e:  # e.g. invited without the applications.commands scope
-                log.warning("cannot register slash commands: %s", e)
             while bot in self.apis.values():
                 await bridge.run_once()
-                try:
-                    await report.post_if_due(self.conn, bot)
-                except (DiscordError, aiohttp.ClientError, asyncio.TimeoutError) as e:
-                    log.warning("report not posted: %s", e)
+                await self.report(bot)
                 await asyncio.sleep(setting(self.conn, "mirror_interval_s", 60))
         finally:
             commands.cancel()
+
+
+async def listen(bridge: Bridge) -> None:
+    """The bot's slash commands, until cancelled."""
+    try:
+        await bridge.register_commands()
+    except (DiscordError, aiohttp.ClientError, asyncio.TimeoutError) as e:  # e.g. invited without the applications.commands scope
+        log.warning("cannot register slash commands: %s", e)
+    await gateway(bridge.bot, bridge.session, bridge.on_interaction)
+
+
+async def commands(data_dir: Path) -> None:
+    """`archicord serve --no-sync`: only the bot's commands, with the first bot account.
+    /mirror set records a mirror here, `archicord sync` copies it."""
+    conn = db.connect(data_dir)
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=600)) as session:
+        while True:
+            row = conn.execute("select token from accounts where kind = 'bot' order by id limit 1").fetchone()
+            if row is None:
+                await asyncio.sleep(60)
+                continue
+            bot = BotApi(row["token"], session)
+            bridge = Bridge(conn, session, bot, lambda: [bot])
+            bridge.copies_start = "after the next collection run"
+            task = asyncio.create_task(listen(bridge))
+            try:
+                while not task.done():  # a changed token (admin panel) starts over with the new one
+                    await asyncio.sleep(60)
+                    now = conn.execute("select token from accounts where kind = 'bot' order by id limit 1").fetchone()
+                    if now is None or now["token"] != row["token"]:
+                        break
+            finally:
+                task.cancel()

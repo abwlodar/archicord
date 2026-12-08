@@ -1123,7 +1123,7 @@ function MirrorsSection() {
           </table>
           {mirrors !== null && mirrors.length === 0 && (
             <div className="py-10 text-center text-sm text-[#949ba4]">
-              No active channel mirrors. Use /mirror in Discord to create one.
+              No active channel mirrors. Use /mirror set in Discord to create one.
             </div>
           )}
         </div>
@@ -1191,7 +1191,7 @@ function SettingsSection() {
                 className="w-full h-9 px-3 rounded bg-[#1e1f22] text-[#dbdee1] font-mono text-xs outline-none focus:ring-1 focus:ring-[#5865f2]"
               />
               <p className="text-xs text-[#949ba4] mt-1">
-                Discord users allowed to use the bot&apos;s commands (/mirror, /unmirror, /mirrors), comma
+                Discord users allowed to use the bot&apos;s commands (/mirror list, /mirror set, /mirror remove), comma
                 separated. Nobody can until one is set.
                 {envAdmins.length > 0 && <> Also from ARCHICORD_ADMINS: {envAdmins.join(', ')}.</>}
               </p>

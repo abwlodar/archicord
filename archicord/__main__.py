@@ -1,6 +1,7 @@
 """archicord command line.
 
-    archicord serve                     web ui + admin + sync of every account
+    archicord serve [--no-sync]         web ui + admin + sync of every account
+    archicord sync                      one pass of every account and mirror, then exit
     archicord export <guild> [-o x.zip] portable snapshot of one server
     archicord export-dce <guild> [-o d] DiscordChatExporter-compatible json
     archicord import <x.zip>            unpack a snapshot into an empty data dir
@@ -17,11 +18,11 @@ import os
 from pathlib import Path
 
 
-def serve(data: Path, host: str, port: int, readonly: bool) -> None:
+def serve(data: Path, host: str, port: int, readonly: bool, no_sync: bool) -> None:
     import uvicorn
 
     from . import db
-    from .runner import Runner
+    from .runner import Runner, commands
     from .web import create_app
 
     if not readonly:
@@ -31,7 +32,9 @@ def serve(data: Path, host: str, port: int, readonly: bool) -> None:
     async def main():
         server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="info"))
         tasks = [asyncio.create_task(server.serve())]
-        if not readonly:
+        if no_sync and not readonly:
+            tasks.append(asyncio.create_task(commands(data)))
+        elif not readonly:
             tasks.append(asyncio.create_task(Runner(data).run()))
         done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for t in pending:
@@ -51,6 +54,9 @@ def main() -> None:
     s.add_argument("--port", type=int, default=8080)
     s.add_argument("--readonly", action="store_true", default=os.environ.get("ARCHICORD_READONLY") == "1",
                    help="browse a mounted archive or snapshot, no syncing, no admin writes")
+    s.add_argument("--no-sync", action="store_true", default=os.environ.get("ARCHICORD_NO_SYNC") == "1",
+                   help="web ui and the bot's commands only; collect with `archicord sync` (e.g. a daily cron job)")
+    sub.add_parser("sync")
     e = sub.add_parser("export")
     e.add_argument("guild", type=int)
     e.add_argument("-o", "--out", type=Path)
@@ -66,7 +72,10 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     if args.cmd == "serve":
-        serve(args.data, args.host, args.port, args.readonly)
+        serve(args.data, args.host, args.port, args.readonly, args.no_sync)
+    elif args.cmd == "sync":
+        from .runner import Runner
+        asyncio.run(Runner(args.data).once())
     elif args.cmd == "export":
         from .exports import snapshot
         print(snapshot(args.data, args.guild, args.out or Path(f"{args.guild}.zip")))
